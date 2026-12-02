@@ -216,8 +216,8 @@ def main():
     parser.add_argument("--power-percent", type=int, choices=POWER_PERCENTAGES, help="Run only this output percentage")
     parser.add_argument("--duration-hours", type=int, choices=DURATIONS_HOURS, help="Run only this duration")
     parser.add_argument("--cycle-life", type=float,
-                        help="Cycle life scenario (default config.json 5250 = PNNL 4,200 full-depth cycles / 0.8; "
-                             "conservative replacement at 80%% capacity: 2400)")
+                        help="Cycle life (default config.json 5250 = PNNL 4,200 full-depth cycles / 0.8; "
+                             "the only scenario used since 2026-11-24)")
     args = parser.parse_args()
     if args.episodes is None:
         args.episodes = STAGES[args.stage]["episodes"]

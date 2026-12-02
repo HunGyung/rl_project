@@ -170,7 +170,7 @@ def main():
     parser.add_argument("--stage", choices=tuple(STAGES), default="develop")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cycle-life", type=float, nargs="+", default=[5250, 2400])
+    parser.add_argument("--cycle-life", type=float, nargs="+", default=[5250])
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     jobs = [(factory, life, power, hours, str(args.data_dir), args.stage)

@@ -46,8 +46,9 @@ class EconomicsTests(unittest.TestCase):
         self.assertAlmostEqual(eco.degradation_krw_per_dc_kwh(4.0), expected)
         self.assertAlmostEqual(eco.degradation_krw_per_dc_kwh(2.0), 62.8, delta=0.1)
         self.assertAlmostEqual(eco.degradation_krw_per_dc_kwh(4.0), 61.2, delta=0.1)
-        self.assertAlmostEqual(eco.degradation_krw_per_dc_kwh(2.0, cycle_life=2400), 137.4, delta=0.1)
-        self.assertAlmostEqual(eco.degradation_krw_per_dc_kwh(4.0, cycle_life=2400), 133.9, delta=0.1)
+        # 사이클 수명을 두 배로 하면 열화비는 절반이 된다 (--cycle-life 인자 확인)
+        self.assertAlmostEqual(eco.degradation_krw_per_dc_kwh(2.0, cycle_life=2 * eco.CYCLE_LIFE),
+                               eco.degradation_krw_per_dc_kwh(2.0) / 2)
         self.assertEqual(eco.degradation_krw_per_dc_kwh(1.0), eco.degradation_krw_per_dc_kwh(2.0))
 
     def test_ratio_matches_hand_calculation_without_replacement(self):
