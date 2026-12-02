@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
-from ess_env import ESSEnv, tariff
+from ess.annual_env import AnnualESSEnv
+from ess.tariff_engine import tariff
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -17,10 +18,14 @@ class EnvironmentTests(unittest.TestCase):
         self.cfg = json.loads((ROOT / "config.json").read_text())
         self.rows = [(datetime(2012, 1, 1) + timedelta(hours=i), 100 + i % 17) for i in range(744)]
 
+    def env(self, rows=None, forecast=100):
+        rows = self.rows if rows is None else rows
+        return AnnualESSEnv({1: rows}, self.cfg, 120, [forecast] * len(rows))
+
     def test_constraints_and_bill_identity(self):
-        env = ESSEnv({1: self.rows}, self.cfg, 120)
-        state = env.reset(1)
-        self.assertEqual(state.shape, (22,))
+        env = self.env()
+        state = env.reset()
+        self.assertEqual(state.shape, (env.obs_dim,))
         rng = np.random.default_rng(42)
         done = False
         while not done:
@@ -32,7 +37,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertLessEqual(info["discharge_kw"], env.power + 1e-9)
             self.assertAlmostEqual(info["grid_kw"], info["load_kw"] + info["charge_kw"] - info["discharge_kw"])
         summary = env.summary()
-        self.assertAlmostEqual(summary["reward_sum_won"], summary["net_saving_won"] - summary["penalty_won"], places=6)
+        self.assertAlmostEqual(summary["reward_sum_won"], summary["net_saving_won"], places=6)
         # 요금 계산을 시간별 증가분과 독립적으로 다시 계산한다.
         direct = sum(r["grid_kw"] * r["price"] for r in env.history)
         direct += self.cfg["demand_rate"] * max([env.floor] + [r["grid_kw"] for r in env.history if r["measured"]])
@@ -41,8 +46,8 @@ class EnvironmentTests(unittest.TestCase):
     def test_no_future_information_in_state(self):
         changed = deepcopy(self.rows)
         changed[1:] = [(d, x * 100) for d, x in changed[1:]]
-        a, b = ESSEnv({1: self.rows}, self.cfg, 120), ESSEnv({1: changed}, self.cfg, 120)
-        np.testing.assert_array_equal(a.reset(1), b.reset(1))
+        a, b = self.env(), self.env(changed)
+        np.testing.assert_array_equal(a.reset(), b.reset())
         state_a, _, _, _ = a.step(2)
         state_b, _, _, _ = b.step(2)
         np.testing.assert_array_equal(state_a, state_b)
@@ -51,17 +56,17 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_month_start_does_not_reveal_first_hour(self):
         changed = [(d, x * 100) for d, x in self.rows]
-        a, b = ESSEnv({1: self.rows}, self.cfg, 120), ESSEnv({1: changed}, self.cfg, 120)
-        initial = a.reset(1)
-        np.testing.assert_array_equal(initial, b.reset(1))
+        a, b = self.env(), self.env(changed)
+        initial = a.reset()
+        np.testing.assert_array_equal(initial, b.reset())
         np.testing.assert_array_equal(initial[14:19], np.zeros(5))
 
-    def test_peak_defense_request_uses_previous_hour(self):
+    def test_peak_defense_request_uses_forecast_not_actual_load(self):
         date = datetime(2012, 1, 2, 0)
-        a = ESSEnv({1: [(date, 100), (date + timedelta(hours=1), 110)]}, self.cfg, 120)
-        b = ESSEnv({1: [(date, 100), (date + timedelta(hours=1), 2)]}, self.cfg, 120)
+        a = self.env([(date, 100), (date + timedelta(hours=1), 110)])
+        b = self.env([(date, 100), (date + timedelta(hours=1), 2)])
         for env in (a, b):
-            env.reset(1)
+            env.reset()
             env.step(2)
         _, _, _, info_a = a.step(5)
         _, _, _, info_b = b.step(5)
@@ -72,8 +77,8 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_no_battery_action_zero_savings_without_self_discharge(self):
         self.cfg["self_discharge_per_day"] = 0
-        env = ESSEnv({1: self.rows}, self.cfg, 120)
-        env.reset(1)
+        env = self.env()
+        env.reset()
         for _ in self.rows:
             _, reward, _, _ = env.step(2)
             self.assertEqual(reward, 0)
@@ -81,8 +86,8 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_efficiency_and_terminal_settlement(self):
         self.cfg["self_discharge_per_day"] = 0
-        env = ESSEnv({1: self.rows[:1]}, self.cfg, 120)
-        env.reset(1)
+        env = self.env(self.rows[:1])
+        env.reset()
         _, _, done, info = env.step(4)
         self.assertTrue(done)
         self.assertAlmostEqual(info["discharge_kw"], 0.4 * env.capacity * env.eta)

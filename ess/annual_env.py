@@ -5,15 +5,16 @@ import math
 
 import numpy as np
 
-from ess_env import dispatch
-from tariff_engine import month_index, price_parts, ratchet_history, tariff
+from .economics import degradation_krw_per_dc_kwh
+from .battery import dispatch
+from .tariff_engine import month_index, price_parts, ratchet_history, tariff
 
 
 class AnnualESSEnv:
     obs_dim = 50
     n_actions = 6
 
-    def __init__(self, months, cfg, train_max, forecasts, opening_history=None):
+    def __init__(self, months, cfg, train_max, forecasts, opening_history=None, ess_opening_history=None):
         self.rows = tuple(row for month in sorted(months) for row in months[month])
         self.month_ends = tuple(accumulate(len(months[month]) for month in sorted(months)))
         if not self.rows or len(forecasts) != len(self.rows):
@@ -25,18 +26,41 @@ class AnnualESSEnv:
         self.power = self.scale * cfg["power_fraction"]
         self.capacity = self.power * cfg["duration_hours"]
         self.eta = math.sqrt(cfg["round_trip_efficiency"])
+        # 방전 DC kWh당 사이클 열화비. 설비의 명목 지속시간 단가와 config의 사이클 수명으로 정한다.
+        self.degradation_per_dc_kwh = degradation_krw_per_dc_kwh(cfg["duration_hours"], cfg["cycle_life"])
         self.floor = self.scale * cfg["contract_multiplier"] * cfg["demand_floor_fraction"]
         self.price_scale = max(max(rates) for rates in cfg["rates"].values()) + cfg["surcharge_per_kwh"]
         self.tariffs = tuple(tariff(date, cfg) for date, _ in self.rows)
-        first_month = month_index(self.rows[0][0])
-        self.opening_history = {m: p for m, p in (opening_history or {}).items()
-                                if first_month - 11 <= m < first_month}
+        self.first_month = month_index(self.rows[0][0])
+        # 이력을 '직전 해'로 옮길 때 달력 월(래칫 대상 월)이 맞도록 12개월 단위로 민다.
+        self.shift_months = 12 * math.ceil(len(self.month_ends) / 12)
+        self.set_opening(opening_history, ess_opening_history)
+
+    def _window(self, history):
+        return {m: p for m, p in (history or {}).items() if self.first_month - 11 <= m < self.first_month}
+
+    def set_opening(self, base_history, ess_history=None):
+        """첫 달 직전 11개월의 월 피크. 원래 운영과 ESS 운영의 이력을 따로 줄 수 있다 (생략하면 같은 값)."""
+        self.base_opening = self._window(base_history)
+        self.ess_opening = self._window(base_history if ess_history is None else ess_history)
+
+    def as_previous_year(self, history):
+        """이 데이터 구간의 월 피크를 구간 바로 앞의 '직전 해' 이력으로 옮긴다."""
+        return {m - self.shift_months: p for m, p in history.items() if m >= self.first_month}
+
+    def ess_peaks(self):
+        """마지막 운전에서 ESS 운영이 남긴 월 피크 (이 데이터 구간의 달만)."""
+        return {m: p for m, p in self.ess_history.items() if m >= self.first_month}
+
+    def roll_over(self):
+        """다음 운전이 이번 운전의 피크 기록을 직전 해 이력으로 이어받는다 (같은 데이터를 해마다 반복 운영)."""
+        self.set_opening(self.as_previous_year(self.base_history), self.as_previous_year(self.ess_history))
 
     def reset(self):
         self.i = 0
         self.energy = self.capacity * self.cfg["initial_soc"]
-        self.base_history = dict(self.opening_history)
-        self.ess_history = dict(self.opening_history)
+        self.base_history = dict(self.base_opening)
+        self.ess_history = dict(self.ess_opening)
         self.history = []
         self._start_month()
         return self.observation()
@@ -49,6 +73,7 @@ class AnnualESSEnv:
         self.peak = max(self.floor, *self.ess_carry)
         self.base_raw_peak = self.ess_raw_peak = 0.0
         self.month_start = self.i
+        self.month_end = next(end for end in self.month_ends if end > self.i)
 
     def action_mask(self):
         """상한의 충전과 하한의 방전을 제외. 대기는 항상 유효하다."""
@@ -73,7 +98,9 @@ class AnnualESSEnv:
         state = [math.sin(hour_angle), math.cos(hour_angle)]
         state += [float(date.weekday() == k) for k in range(7)]
         state += [float(season == k) for k in range(3)]
-        state += [(len(self.rows) - self.i) / len(self.rows), float(band > 0), *recent]
+        # 이번 달 남은 시간 비율. 학습(1~2년)과 평가(1년)의 데이터 길이가 달라도 뜻이 같다.
+        month_left = (self.month_end - self.i) / (self.month_end - self.month_start)
+        state += [month_left, float(band > 0), *recent]
         state += [day_mean, self.peak / self.scale, self.energy / self.capacity, price / self.price_scale]
         state += [self.forecasts[self.i] / self.scale, self.ess_raw_peak / self.scale,
                   self.base_peak / self.scale, self.base_raw_peak / self.scale]
@@ -111,16 +138,15 @@ class AnnualESSEnv:
         rate = cfg["demand_rate"]
         base_demand = rate * (self.base_peak - (0 if first_hour else base_previous))
         demand = rate * (self.peak - (0 if first_hour else previous))
-        degradation = cfg["degradation_per_kwh"] * discharge
-        clipped = abs(request - (charge - discharge))
-        penalty = cfg["clip_penalty_per_kwh"] * clipped
+        degradation = self.degradation_per_dc_kwh * discharge / self.eta   # 계통 방전(AC) ÷ 효율 = 배터리 DC
+        clipped = abs(request - (charge - discharge))   # 진단용. 보상에는 실제 실행 결과만 반영한다
         self.i += 1
         done = self.i == len(self.rows)
         settlement = 0.0
         if done:
             missing = max(0, cfg["initial_soc"] * self.capacity - self.energy)
             settlement = missing / self.eta * sum(price_parts(date, cfg, 0))
-        reward = price * (load - grid) + base_demand - demand - degradation - penalty - settlement
+        reward = price * (load - grid) + base_demand - demand - degradation - settlement
         info = dict(timestamp=date.isoformat(), month=date.month, action=int(action), forecast_kw=forecast,
                     peak_defense_target_kw=target if action == 5 else None,
                     load_kw=load, grid_kw=grid, requested_kw=request, charge_kw=charge, discharge_kw=discharge,
@@ -129,7 +155,7 @@ class AnnualESSEnv:
                     base_billing_peak_kw=self.base_peak, billing_peak_kw=self.peak,
                     base_energy_won=price * load, energy_won=price * grid, base_demand_won=base_demand,
                     demand_won=demand, degradation_won=degradation, settlement_won=settlement,
-                    clipped_kw=clipped, penalty_won=penalty, reward_won=reward)
+                    clipped_kw=clipped, reward_won=reward)
         self.history.append(info)
         if done or month_index(self.rows[self.i][0]) != month_index(date):
             self.ess_history[month_index(date)] = self.ess_raw_peak
@@ -155,7 +181,7 @@ class AnnualESSEnv:
     def _summary(rows):
         totals = {key: sum(row[key] for row in rows) for key in (
             "base_energy_won", "energy_won", "base_demand_won", "demand_won", "degradation_won",
-            "settlement_won", "penalty_won", "reward_won", "charge_kw", "discharge_kw")}
+            "settlement_won", "reward_won", "charge_kw", "discharge_kw")}
         base_bill = totals["base_energy_won"] + totals["base_demand_won"]
         bill = totals["energy_won"] + totals["demand_won"]
         saving = base_bill - bill
@@ -163,7 +189,7 @@ class AnnualESSEnv:
                     energy_saving_won=totals["base_energy_won"] - totals["energy_won"],
                     demand_saving_won=totals["base_demand_won"] - totals["demand_won"],
                     degradation_won=totals["degradation_won"], settlement_won=totals["settlement_won"],
-                    penalty_won=totals["penalty_won"], reward_sum_won=totals["reward_won"],
+                    reward_sum_won=totals["reward_won"],
                     net_saving_won=saving - totals["degradation_won"] - totals["settlement_won"],
                     charge_kwh=totals["charge_kw"], discharge_kwh=totals["discharge_kw"],
                     clipped_steps=sum(row["clipped_kw"] > 1e-8 for row in rows), final_soc=rows[-1]["soc"])

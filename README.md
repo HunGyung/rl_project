@@ -1,94 +1,163 @@
 # 공장 ESS 팀 공통 실험
 
-공장 A·B·C 중 하나를 선택해 출력 **3%·5%·7%**와 지속시간 **1h·2h·4h**의 9개 조건을 비교합니다. 출력 비율의 기준은 선택한 공장의 2012년 최대 부하이며, 용량은 출력(kW) × 지속시간(h)입니다. 각 조건에서 원래 운영, TOU 규칙, 이동 분위수 규칙과 Dueling Double DQN을 비교합니다.
+공장 A·B·C에서 ESS 출력 **3·5·7%**와 명목 방전 시간 **1·2·4시간**(실사용 0.8·1.6·3.2시간)을 조합한 9개 크기를 비교합니다. 출력 비율의 기준은 각 공장의 2012년 최대 부하입니다.
 
-## 실행 방법
+- **요금:** 2021 산업용(을) 고압A 선택Ⅱ. 기본요금은 당월과 직전 11개월의 12·1·2·7·8·9월 피크(래칫), 계약전력 30% 하한 적용
+- **비교 정책:** 원래 운영, TOU 규칙, 이동 분위수 규칙, Dueling Double DQN. 마진 규칙과 차익 상한·완전정보 상한 LP는 `reference_lines.py`로 따로 계산하는 기준선
+- **운전 정보 (방식 B):** 매시간 시작 시점에 끝난 시간의 부하와 τ=0.95 예측만 사용합니다. 그 시간의 실제 부하는 결과 계산에만 씁니다.
+- **수명:** 5,250회(PNNL 4,200회 ÷ 0.8) 하나만 사용합니다.
 
-Python 3.14.4에서 검증했습니다. 팀이 관리하는 CSV를 이 폴더의 `data`에 놓습니다. 예를 들어 공장 B는 `data/factory_B_hourly_kwh_v3.csv`입니다. 이미 다른 위치에 있다면 `--data`로 경로를 지정할 수 있습니다.
+가정의 자세한 설명은 [docs/method.md](docs/method.md), 수정 기록은 [docs/changes](docs/changes/)에 있습니다.
 
-Windows CMD에서 설치하고 실행합니다.
+## 폴더 구조
 
-```cmd
+```text
+rl_project/
+├─ run.py                학습과 평가 (develop · final)
+├─ upper_bound.py        완전정보 상한 LP (사후 참고선)
+├─ reference_lines.py    학습 없는 기준선 표: 마진 규칙, 차익 상한, 완전정보 상한, 본전 합격선, RL 달성률
+├─ add_economics.py      15년 경제성 (설치비, O&M, 교체, 잔존가치, 본전 설치비율)
+├─ summarize_results.py  여러 시드 결과 요약표
+├─ config.json           요금, 배터리, 학습 설정
+├─ requirements.txt
+├─ ess/
+│  ├─ annual_env.py      연간 래칫 ESS 환경
+│  ├─ battery.py         충·방전 물리 제약
+│  ├─ data.py            부하 CSV 읽기
+│  ├─ dqn.py             Dueling Double DQN 학습
+│  ├─ economics.py       설치비, 교체, 잔존가치, 본전 설치비율
+│  ├─ forecaster.py      τ=0.95 분위수 회귀 예측
+│  ├─ replay.py          우선순위 경험 재생
+│  ├─ rules.py           이동 분위수 기준, 마진 규칙 판단
+│  └─ tariff_engine.py   한전 요금과 래칫 계산
+├─ tests/                단위 테스트 44개
+├─ docs/
+│  ├─ method.md          학습, 요금, 노화, 경제성 가정
+│  └─ changes/           날짜별 수정 기록
+├─ data/                 factory_A·B·C_hourly_kwh_v3.csv (Git 제외)
+└─ outputs/              실행 결과 (Git 제외)
+   └─ 1122/              2차 발표 develop 결과: 3공장 × 시드 0·1·2 × 9칸, 수명 5,250회
+```
+
+## 1. 환경 준비
+
+`outputs/1122`는 **Python 3.12.10, torch 2.15.0+cpu**로 실행했습니다. 같은 결과를 얻으려면 같은 버전을 씁니다.
+
+```powershell
 python -m venv .venv
 .venv\Scripts\python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple -r requirements.txt
-.venv\Scripts\python -m unittest -v
-.venv\Scripts\python run.py --factory A --episodes 12 --seed 0
+.venv\Scripts\python -m unittest discover -s tests -t .
 ```
 
-`--episodes 12`는 조건당 **월 단위 에피소드 12회**, 즉 2012년 1~12월 전체 8,784시간을 한 번 학습한다는 뜻입니다. 12회를 넘으면 2012년 1월부터 다시 순서대로 학습합니다. 기본 검증 간격은 월 12회이며, 마지막 에피소드에서는 항상 2013년 전체를 검증합니다. `--eval-every 2`를 지정하면 2개월마다 검증하고, `--seed`를 바꾸면 별도 초기화로 반복할 수 있습니다.
+팀이 관리하는 CSV 세 개를 `data/`에 둡니다. 각 실행의 `settings.json`에 있는 `data_sha256`과 같아야 합니다.
 
-설치 확인용으로 한 조건만 실행할 수 있습니다.
-
-```cmd
-.venv\Scripts\python run.py --factory A --episodes 1 --power-percent 3 --duration-hours 1
-```
-
-`--power-percent`, `--duration-hours`를 생략하면 선택 공장의 9개 조건을 순차 실행합니다. 팀원이 다른 공장을 맡으면 `--factory B` 또는 `--factory C`로 바꾸면 됩니다.
-
-## 학습과 요금 가정
-
-| 항목 | 설정 |
+| 파일 | SHA-256 앞 16자리 |
 |---|---|
-| 학습 / 검증 | 2012년 / 2013년. 2014년은 최종 평가용으로 보존 |
-| 에이전트 | CPU Dueling Double DQN, γ=1, 1-step, 학습률 0.0003 |
-| 경험 재생 | PER, α=0.6, β=0.4→1.0, 버퍼 100,000 |
-| 부하 예측 | 2012년으로만 적합한 선형 분위수 회귀, 고정 τ=0.95 |
-| 마스킹 | SoC 90%에서 충전 2개 제외, SoC 10%에서 방전·피크 방어 3개 제외. 대기는 항상 허용 |
-| 모델 선택 | 2013년 래칫 기준 연간 운영 순절감이 가장 높은 체크포인트 |
+| `factory_A_hourly_kwh_v3.csv` | `3b128d0358017ebd` |
+| `factory_B_hourly_kwh_v3.csv` | `792cb270742197d0` |
+| `factory_C_hourly_kwh_v3.csv` | `b9384bf0e5851ec3` |
 
-매시간 시작에 완료된 부하와 달력으로 이번 구간의 τ=0.95 사용량을 예측합니다. 연초에는 직전 구간 대신 2012년 학습 프로필을 사용합니다. RL은 예측값을 상태에서 보며, 피크 방어 행동은 요금적용전력을 기준으로 방전량을 정합니다. 실측 부하는 요청 결정 이후에 역송 방지 한도, 수전량, 요금에 사용합니다. SoC 마스크는 탐험, 최대 Q 행동, 다음 상태의 Double DQN 행동 선택과 검증에 적용합니다. 잔량이 허용하는 부분 충·방전은 환경에서 물리 한도에 맞춰 실행합니다.
+## 2. 실행 순서
 
-`rule_tou`는 경부하에 충전하고 최대부하에 정격 방전을 요청합니다. `rule_percentile`은 경부하에 충전하고, 그 외 시간에는 직전 7일의 같은 시간대 원래 부하의 95분위값을 방전 기준으로 사용합니다. 각 기준값은 해당 날짜 자정 이전 데이터로 계산합니다. τ=0.95 예측 부하가 이 기준을 넘을 때 초과분만큼 방전하며, 동일 시간대의 기록이 3일 미만이면 대기합니다. 2013년 첫날에는 2012년 말 7일의 기록을 사용합니다. 예측값과 과거 부하로 만든 방전 기준은 서로 다른 값입니다. 두 규칙과 RL은 같은 요금과 물리 제약으로 평가합니다.
+| 순서 | 단계 | 명령 | 결과 |
+|:---:|---|---|---|
+| 0 | 테스트 | `python -m unittest discover -s tests -t .` | 44개 통과 |
+| 1 | 기준 재현 확인 | 아래 "재현 확인" | `outputs/1122`와 같은 값 |
+| 2 | 개발 실험 (2012 → 2013) | `run.py --stage develop` | `grid_summary.csv`, 칸별 학습·검증 결과 |
+| 3 | 경제성 | `add_economics.py <실행 폴더>` | `grid_economics.csv` |
+| 4 | 시드 요약 | `summarize_results.py <폴더들>` | `results_summary.csv` |
+| 5 | 완전정보 상한 | `upper_bound.py --stage develop` | `upper_bound.csv` |
+| 6 | 기준선과 합격선 | `reference_lines.py --stage develop --runs <폴더>` | `reference_lines.csv` |
+| 7 | 설정·칸 고정 | 팀 결정, 2014 가설 등록 | — |
+| 8 | **최종 평가 (2012~13 → 2014, 한 번만)** | `run.py --stage final` | `test_*.csv`, `final_model.pt` |
+| 9 | 최종 경제성·요약·상한·기준선 | 3~6을 final 결과에 실행 | 2014 결과표 |
 
-연초 SoC는 50%입니다. 월말에는 학습 기록을 저장하고 다음 달 첫 상태로 이어갑니다. SoC와 래칫 이력을 보존하고, Double DQN의 목표값에도 다음 달 첫 상태의 Q값을 반영합니다. 12월 말에만 환경을 종료합니다. 연말에 SoC가 50%보다 낮으면 부족분만 경부하 단가와 효율로 정산합니다. 12의 배수가 아닌 횟수를 지정하면 해당 월에서 실행이 끝나며, 그 월말 경험은 일반 전이로 저장합니다.
+**개발 실험 (공장·시드마다 실행)**
 
-전기요금은 팀이 제공한 2021 산업용(을) 고압 A 선택Ⅱ 시나리오를 적용합니다. 기본요금은 당월 계량 최대수요, 직전 11개월 내 12·1·2·7·8·9월의 계량 최대수요, 계약전력의 30% 중 가장 큰 값에 8,320원/kW를 곱합니다. 계약전력은 2012년 최대부하의 1.1배라는 팀 가정입니다. 원래 운영과 ESS 운영의 이력은 따로 누적합니다.
+```powershell
+.venv\Scripts\python run.py --stage develop --factory A --seed 0 --output outputs\1122\develop_A_s0_c5250
+.venv\Scripts\python add_economics.py outputs\1122\develop_A_s0_c5250
+```
 
-2012년 훈련의 시작 전에는 관측 데이터가 없으므로 이전 피크 없이 하한에서 출발하고, 그해 월별 피크를 순서대로 쌓습니다. 2013년 검증은 **2013년에 ESS를 설치한 상황**을 가정해 모든 정책이 같은 2012년 원래 운영의 직전 11개월 이력으로 시작합니다. 래칫과 30% 하한은 팀 요금 시나리오이며, 설치비·유지비·세금은 이 실험에서 제외합니다.
+- `--power-percent 5`처럼 출력을, `--duration-hours 1`처럼 방전 시간을 정하면 그 칸만 실행합니다. 둘 다 생략하면 9칸을 모두 실행합니다.
+- 출력 폴더가 이미 있으면 실행이 멈춥니다. 실험마다 새 폴더 이름을 씁니다.
+- 11-22 실험은 6~7개를 동시에 돌려 칸당 약 4분 걸렸습니다.
 
-## 결과 확인
+**요약과 상한**
+
+```powershell
+.venv\Scripts\python summarize_results.py outputs\1122 --output outputs\1122\results_summary.csv
+.venv\Scripts\python upper_bound.py --stage develop --output outputs\1122\upper_bound.csv
+```
+
+**기준선과 합격선 (학습 없음, 27칸 약 30초)**
+
+```powershell
+.venv\Scripts\python reference_lines.py --stage develop --runs outputs\1122 --output outputs\1122\reference_lines.csv
+```
+
+- 칸마다 마진 규칙의 순절감·본전 설치비율, 차익 상한(기본요금을 0으로 둔 LP), 완전정보 상한, **본전 합격선**, RL 시드 중앙값의 **달성률**을 한 줄로 만듭니다.
+- 합격선과 달성률은 마진 규칙의 본전 설치비율을 0, 완전정보 상한을 1로 놓은 위치입니다. 합격선이 1보다 크면 완전정보로 운영해도 본전이 안 되는 칸입니다.
+- `--runs`의 실행 폴더에는 `add_economics.py`를 먼저 돌려 둡니다. 새 RL 후보를 비교할 때는 그 후보의 실행 폴더를 `--runs`로 지정합니다.
+
+**최종 평가 (설정과 칸을 고정한 뒤 한 번만)**
+
+```powershell
+.venv\Scripts\python run.py --stage final --factory A --seed 0 --power-percent 5 --output outputs\final\final_A_s0
+.venv\Scripts\python add_economics.py outputs\final\final_A_s0
+.venv\Scripts\python upper_bound.py --stage final --output outputs\final\upper_bound.csv
+.venv\Scripts\python reference_lines.py --stage final --power-percent 5 --runs outputs\final --output outputs\final\reference_lines.csv
+```
+
+- 2014 결과를 본 뒤에는 설정, 칸, 판정 기준을 바꾸지 않습니다.
+- `--power-percent 5`는 3차 최종 칸(5% × 1·2·4시간)을 쓸 때입니다. 2차 계획대로 3·5·7% × 4시간이면 `--duration-hours 4`를 씁니다.
+
+## 3. 재현 확인
+
+코드나 PC가 바뀌면 먼저 한 칸을 다시 돌려 `outputs/1122`와 비교합니다.
+
+```powershell
+.venv\Scripts\python run.py --stage develop --factory A --seed 0 --power-percent 5 --duration-hours 1 --output outputs\check\develop_A_s0
+```
+
+`outputs\check\develop_A_s0\grid_summary.csv`의 `rl_last_net_won`(steady 1,408,552원, year1 1,412,470원)이 `outputs\1122\develop_A_s0_c5250\grid_summary.csv`의 `p05_h1` 행과 같으면 됩니다.
+
+**2026-12-02 점검 결과** (정리 전 커밋 `b278607`과 같은 계산 로직)
+
+| 항목 | 방법 | 결과 |
+|---|---|---|
+| 단위 테스트 | `unittest discover` | 41개 통과 (마진 규칙·합격선 테스트를 더한 뒤 44개 통과) |
+| 데이터 | `settings.json`의 `data_sha256`과 대조 | A·B·C 일치 |
+| 학습 재현 | A 시드 0 5%·1시간, C 시드 1 5%·4시간을 다시 학습 | `last_model.pt`, `best_model.pt`, 학습·검증 CSV 6개 모두 **바이트 단위로 같음** |
+| 상한 재현 | `upper_bound.py --stage develop` | 5,250회 54행이 저장본과 같음 |
+| 경제성 재현 | A 시드 0, C 시드 2에 `add_economics.py` | `grid_economics.csv` 같음 |
+| 요약 재현 | `summarize_results.py outputs\1122` | 5,250회 27행이 저장본과 같음 |
+
+최종 단계(`--stage final`)는 2014 결과를 보지 않기 위해 실제 데이터로 돌리지 않았습니다. 합성 데이터 테스트(`tests/test_run.py`)로 경로만 확인합니다.
+
+## 4. 결과 파일
+
+모든 결과 표에 `scenario`(`year1`: 설치 첫해, `steady`: 3년 차) 열이 있습니다. develop은 `validation_*`, final은 `test_*` 파일을 씁니다.
 
 | 파일 | 내용 |
 |---|---|
-| `outputs/annual_.../grid_summary.csv` | 설비별 최고·마지막 RL 및 원래 운영·규칙 정책의 연간 순절감 |
-| `p05_h2/training.csv` | 월별 순절감, 보상, loss, 탐험 확률, 상·하한 마스킹 시간 및 연말 종료 표시 |
-| `p05_h2/validation_history.csv` | 검증 에피소드별 순절감과 최고 체크포인트 |
-| `p05_h2/validation_annual.csv`, `validation_monthly.csv` | 최고 RL과 규칙의 요금·비용 비교, 월별 당월/요금적용 피크 |
-| `p05_h2/validation_hourly.csv` | 시간별 예측·실측·요금·행동·SoC와 분위수 규칙의 방전 기준 |
-| `p05_h2/best_model.pt`, `last_model.pt` | 최고·마지막 신경망 가중치 |
-| `settings.json` | 데이터 해시, 실행 설정과 예측 모델 정보 |
+| `<실행>/grid_summary.csv` | 칸 × 상황별 RL 마지막 모델(`rl_last_net_won`), 원래 운영·규칙의 연간 운영 순절감. develop은 참고용 `rl_best_net_won` 포함 |
+| `<실행>/grid_economics.csv` | 정책·칸별 설치비, O&M, NPV, 본전 설치비율, 회수기간 |
+| `results_summary.csv` | 여러 시드를 모은 표. RL 마지막 모델의 평균·최소·최대, 본전 설치비율, 유망 칸 |
+| `upper_bound.csv` | 완전정보 LP의 요금 분해, 순절감, 본전 설치비율. 달성할 수 없는 참고선 |
+| `reference_lines.csv` | 칸별 마진 규칙, 차익 상한, 완전정보 상한, 피크 몫, 본전 합격선, RL 달성률 |
+| `<칸>/training.csv` | 월별 순절감, 보상, loss, 탐험 확률, 마스킹 시간 |
+| `<칸>/validation_history.csv` | develop: 검증 회차별 순절감과 최고 체크포인트 |
+| `<칸>/last_validation_annual.csv`, `last_validation_monthly.csv` | develop 마지막 모델의 연간·월별 결과 (**보고 기준**) |
+| `<칸>/validation_annual.csv`, `validation_monthly.csv` | 규칙과 RL의 요금·비용 비교. develop의 `rl`은 최고 체크포인트(참고) |
+| `<칸>/validation_hourly.csv` | 시간별 예측·실측·행동·SoC (최고 체크포인트). `billing_peak_kw`는 그 시간을 반영한 뒤의 값 |
+| `<칸>/last_model.pt`, `best_model.pt` (final은 `final_model.pt`) | 신경망 가중치 |
+| `settings.json` | 단계, 데이터 해시, 실행 설정, 예측 모델 정보 |
 
-### 결과 해석 순서
+## 5. 결과 해석 원칙
 
-1. **같은 설비에서 정책 비교.** `grid_summary.csv`의 한 행에 해당 설비의 네 정책이 있습니다. `rl_best_net_won`을 `rule_tou_net_won`, `rule_percentile_net_won`, `original_net_won`과 비교합니다. 원래 운영은 0원이고, 순절감이 양수면 원래 운영보다 운영비가 줄었고 음수면 늘었습니다. 금액은 **원** 단위입니다.
-2. **전기요금과 운영비 구분.** 각 조건이 끝나면 콘솔에 `bill savings`(전기요금 절감)와 `net savings`(운영 순절감)가 나옵니다. 예를 들어 전기요금을 200만 원 줄이고 열화비와 연말 잔량 정산으로 80만 원이 들면 운영 순절감은 120만 원입니다. 전기요금이 줄어도 운영 순절감은 음수일 수 있습니다. 학습용 행동 잘림 벌점은 운영비에 포함하지 않습니다.
-3. **최고 모델과 마지막 모델 비교.** 콘솔의 `rl`과 `validation_annual.csv`의 `rl`은 2013년 검증 순절감이 가장 높았던 모델입니다. `rl_last_net_won`은 마지막 에피소드 모델입니다. 예를 들어 최고 120만 원, 마지막 30만 원이면 최종 모델이 최고 기록보다 90만 원 낮아진 것입니다. `validation_history.csv`에서 어느 회차에 변화가 생겼는지 확인합니다.
-4. **차이의 원인 확인.** `validation_annual.csv`에서 `demand_saving_won`(기본요금 절감), `energy_saving_won`(전력량 관련 절감), `degradation_won`(열화비)을 확인합니다. `validation_monthly.csv`의 `month_peak_kw`와 `billing_peak_kw`가 다르면, 이월 피크 또는 계약전력 하한이 청구 기준에 영향을 준 달입니다. `validation_hourly.csv`에는 그때의 예측, 실제 방전, SoC가 기록됩니다.
-
-설비별 순절감은 2013년 **운영 성능**을 비교하는 값입니다. 투자비와 유지비를 포함한 경제성 순위는 별도로 계산합니다. 팀원끼리 결과를 대조할 때는 같은 공장·설비에서 설정, 시드, 데이터 해시가 일치하는지 각 실행의 `settings.json`으로 확인합니다.
-
-## 경제성 (설치비 · 유지비 · 본전 설치비율)
-
-학습과 운영은 그대로 두고, 실행이 끝난 폴더에 15년 경제성을 사후 계산으로 붙입니다. 다시 학습하지 않습니다.
-
-```
-.venv\Scripts\python add_economics.py outputs\annual_...
-```
-
-칸 폴더마다 `settings.json`의 출력·용량과 `validation_annual.csv`의 2013년 결과를 읽어 `grid_economics.csv`를 만듭니다. 콘솔에는 정책별 본전 설치비율 상위 3칸이 나옵니다.
-
-| 열 | 뜻 |
-|---|---|
-| `breakeven_ratio` | **본전 설치비율** = 15년 현금흐름 현재가치 ÷ 설치비. 1 이상이면 NPV 양수. 칸 사이 비교와 유망 칸 선택에 사용 |
-| `breakeven_capex_usd_per_kwh` | 손익분기 설치비. 설치비가 명목 kWh당 이 값 이하이면 본전 (`pnnl_capex_usd_per_kwh`와 비교) |
-| `capex_won`, `annual_om_won` | 설치비, 연간 고정 O&M |
-| `simple_payback_yr` | 단순 회수기간 = 설치비 ÷ (연 요금 절감 − O&M) |
-| `npv_won`, `battery_life_yr`, `equivalent_cycles` | 순현재가치, 교체 부분 수명, 연간 등가 충방전 횟수 |
-
-가정 (`economics.py`):
-
-- 설치비는 PNNL 2022 보고서의 LFP **1 MW** 시스템 2021년 항목별 단가를 kW·명목 kWh에 비례 적용합니다. 소형 설비 할증은 넣지 않아 설치비를 낮게 본 쪽입니다. 명목 지속시간 2·4·10h 사이를 선형 보간하고 2h 미만은 2h 단가를 씁니다.
-- 용량 `capacity_kwh`(= kW × 지속시간)는 **명목 용량**이고 실사용은 SoC 10~90%인 0.8배입니다.
-- 할인율 5%, 15년, 잔존가치 0, 환율 1,144.4원/$(2021 연평균). 사이클 2,400회(DoD 80%), 캘린더 16년. 교체는 수명이 15년 안에 끝날 때 그 해에만 넣습니다.
-- 절감액은 `bill_saving_won`(래칫 기준 요금 절감)을 씁니다. `net_saving_won`은 열화비를 이미 뺀 값이라, 설치비·교체비로 노화를 반영하는 경제성에 넣으면 노화를 두 번 빼게 됩니다.
-- 칸 **안**의 체크포인트 선택은 지금처럼 순절감으로 합니다(같은 칸은 설치비가 같음). 칸 **사이** 비교와 유망 칸 선택은 `breakeven_ratio`로 합니다.
+1. **마지막 모델의 평균과 범위로 보고합니다.** `rl_best_net_won`은 검증 연도로 고른 값이라 성능 수치로 쓰지 않습니다.
+2. **운영 순절감은 이익이 아닙니다.** 요금 절감에서 열화비와 연말 정산만 뺀 값이며 설치비와 고정 O&M은 빠져 있습니다. 투자 판단은 `grid_economics.csv`의 NPV와 본전 설치비율로 합니다.
+3. **"최적 1칸"이라고 말하지 않습니다.** `promising=1`은 시드 범위가 겹쳐 구분되지 않는 칸입니다.
+4. **차이의 원인을 분해합니다.** `demand_saving_won`(기본요금), `energy_saving_won`(전력량), `degradation_won`(열화비), `clipped_steps`(한도로 잘린 시간)를 함께 봅니다.
+5. **팀원끼리 비교할 때는** 같은 PC, 같은 `.venv`, 같은 데이터 해시, 같은 시드로 다시 돌린 결과만 비교합니다.
