@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import economics as eco
+from ess import economics as eco
 from add_economics import case_rows
 
 
@@ -36,7 +36,7 @@ class EconomicsTests(unittest.TestCase):
 
     def test_default_cycle_life_is_pnnl_full_depth_equivalent(self):
         self.assertEqual(eco.CYCLE_LIFE * eco.DOD, 4200)
-        config = json.loads((Path(__file__).parent / "config.json").read_text(encoding="utf-8"))
+        config = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(config["cycle_life"], eco.CYCLE_LIFE)
         self.assertNotIn("clip_penalty_per_kwh", config)
 

@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timedelta
 
-from rules import percentile_thresholds
+from ess.rules import percentile_thresholds
 
 
 class PercentileRuleTests(unittest.TestCase):

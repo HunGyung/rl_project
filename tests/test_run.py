@@ -8,9 +8,9 @@ from pathlib import Path
 
 from run import Evaluator, STAGES
 from summarize_results import load_runs, summarize
-from tariff_engine import month_index, tariff
+from ess.tariff_engine import month_index, tariff
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class TwoStageTests(unittest.TestCase):

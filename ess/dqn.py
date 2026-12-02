@@ -4,11 +4,11 @@ import random
 import numpy as np
 import torch
 from torch import nn
-from replay import PrioritizedReplay
+from .replay import PrioritizedReplay
 
 
 class DuelingQ(nn.Module):
-    def __init__(self, obs_dim=22, n_actions=6):
+    def __init__(self, obs_dim, n_actions):
         super().__init__()
         self.features = nn.Sequential(nn.Linear(obs_dim, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU())
         self.value = nn.Linear(128, 1)

@@ -24,12 +24,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from annual_env import AnnualESSEnv
-from ess_env import load_year
-from dqn import train, greedy, DuelingQ
-from forecaster import QuantileForecaster
-from rules import percentile_thresholds
-from tariff_engine import original_monthly_peaks
+from ess.annual_env import AnnualESSEnv
+from ess.data import load_year
+from ess.dqn import train, greedy, DuelingQ
+from ess.forecaster import QuantileForecaster
+from ess.rules import percentile_thresholds
+from ess.tariff_engine import original_monthly_peaks
 
 ROOT = Path(__file__).resolve().parent
 POLICIES = ("rule_tou", "rule_percentile", "rl")

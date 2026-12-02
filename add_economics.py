@@ -3,12 +3,12 @@
   python add_economics.py outputs/<run 폴더>
 
 칸 폴더(p03_h1 …)마다 settings.json(power_kw, capacity_kwh)과 연간 결과를 읽어
-정책별로 economics.economics()를 계산하고 <run 폴더>/grid_economics.csv로 저장한다.
+정책별로 ess.economics.economics()를 계산하고 <run 폴더>/grid_economics.csv로 저장한다.
   develop 실행 → validation_annual.csv (2013),  final 실행 → test_annual.csv (2014)
   정책 rl = 보고 기준인 마지막 모델. develop의 최고 체크포인트는 rl_best(참고)로 따로 적는다.
   1년차 = year1 요금 절감, 2~15년차 = steady 요금 절감 (scenario 열이 없는 이전 결과는 한 값을 모든 해에 쓴다)
 
-입력 규칙 (economics.py 맨 위 가정 참고)
+입력 규칙 (ess/economics.py 맨 위 가정 참고)
   - 크기: capacity_kwh = 명목 용량 (kW × 지속시간). 실사용은 그 × 0.8
   - 절감액: bill_saving_won (래칫 기준 요금 절감). net_saving_won은 열화비를 이미 뺀 값이라 쓰면 이중 계산
   - 방전량: steady의 discharge_kwh(계통으로 나간 AC) ÷ √왕복효율 = 배터리에서 나간 DC (사이클 수 계산용)
@@ -22,7 +22,7 @@ import json
 import math
 from pathlib import Path
 
-import economics as eco
+from ess import economics as eco
 
 POLICIES = ("rule_tou", "rule_percentile", "rl", "rl_best")
 

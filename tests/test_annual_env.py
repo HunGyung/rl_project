@@ -6,16 +6,16 @@ from unittest.mock import patch
 
 import numpy as np
 
-from annual_env import AnnualESSEnv
-from dqn import train
-from forecaster import QuantileForecaster
+from ess.annual_env import AnnualESSEnv
+from ess.dqn import train
+from ess.forecaster import QuantileForecaster
 from run import forecasts_for_year
-from tariff_engine import month_index, ratchet_history
+from ess.tariff_engine import month_index, ratchet_history
 
 
 class AnnualRatchetTests(unittest.TestCase):
     def setUp(self):
-        self.cfg = json.loads((Path(__file__).parent / "config.json").read_text())
+        self.cfg = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text())
         self.cfg["self_discharge_per_day"] = 0
         self.jan = datetime(2012, 1, 31, 22)  # 계량 대상 평일 겨울 최대부하
         self.feb = datetime(2012, 2, 1, 10)
@@ -90,7 +90,7 @@ class AnnualRatchetTests(unittest.TestCase):
 
     def test_training_counts_months_but_only_terminates_at_end_of_data(self):
         env = self.env()
-        with patch("dqn.PrioritizedReplay") as replay_factory:
+        with patch("ess.dqn.PrioritizedReplay") as replay_factory:
             _, logs = train(env, self.cfg, episodes=3, seed=0)
         stored = [call.args[0] for call in replay_factory.return_value.append.call_args_list]
         self.assertEqual([(r["training_pass"], r["month"], r["steps"], r["year_terminal"]) for r in logs],
