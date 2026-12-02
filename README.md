@@ -3,7 +3,7 @@
 공장 A·B·C에서 ESS 출력 **3·5·7%**와 명목 방전 시간 **1·2·4시간**(실사용 0.8·1.6·3.2시간)을 조합한 9개 크기를 비교합니다. 출력 비율의 기준은 각 공장의 2012년 최대 부하입니다.
 
 - **요금:** 2021 산업용(을) 고압A 선택Ⅱ. 기본요금은 당월과 직전 11개월의 12·1·2·7·8·9월 피크(래칫), 계약전력 30% 하한 적용
-- **비교 정책:** 원래 운영, TOU 규칙, 이동 분위수 규칙, Dueling Double DQN. 완전정보 상한 LP는 참고선
+- **비교 정책:** 원래 운영, TOU 규칙, 이동 분위수 규칙, Dueling Double DQN. 마진 규칙과 차익 상한·완전정보 상한 LP는 `reference_lines.py`로 따로 계산하는 기준선
 - **운전 정보 (방식 B):** 매시간 시작 시점에 끝난 시간의 부하와 τ=0.95 예측만 사용합니다. 그 시간의 실제 부하는 결과 계산에만 씁니다.
 - **수명:** 5,250회(PNNL 4,200회 ÷ 0.8) 하나만 사용합니다.
 
@@ -15,6 +15,7 @@
 rl_project/
 ├─ run.py                학습과 평가 (develop · final)
 ├─ upper_bound.py        완전정보 상한 LP (사후 참고선)
+├─ reference_lines.py    학습 없는 기준선 표: 마진 규칙, 차익 상한, 완전정보 상한, 본전 합격선, RL 달성률
 ├─ add_economics.py      15년 경제성 (설치비, O&M, 교체, 잔존가치, 본전 설치비율)
 ├─ summarize_results.py  여러 시드 결과 요약표
 ├─ config.json           요금, 배터리, 학습 설정
@@ -27,9 +28,9 @@ rl_project/
 │  ├─ economics.py       설치비, 교체, 잔존가치, 본전 설치비율
 │  ├─ forecaster.py      τ=0.95 분위수 회귀 예측
 │  ├─ replay.py          우선순위 경험 재생
-│  ├─ rules.py           이동 분위수 기준
+│  ├─ rules.py           이동 분위수 기준, 마진 규칙 판단
 │  └─ tariff_engine.py   한전 요금과 래칫 계산
-├─ tests/                단위 테스트 41개
+├─ tests/                단위 테스트 44개
 ├─ docs/
 │  ├─ method.md          학습, 요금, 노화, 경제성 가정
 │  └─ changes/           날짜별 수정 기록
@@ -60,15 +61,16 @@ python -m venv .venv
 
 | 순서 | 단계 | 명령 | 결과 |
 |:---:|---|---|---|
-| 0 | 테스트 | `python -m unittest discover -s tests -t .` | 41개 통과 |
+| 0 | 테스트 | `python -m unittest discover -s tests -t .` | 44개 통과 |
 | 1 | 기준 재현 확인 | 아래 "재현 확인" | `outputs/1122`와 같은 값 |
 | 2 | 개발 실험 (2012 → 2013) | `run.py --stage develop` | `grid_summary.csv`, 칸별 학습·검증 결과 |
 | 3 | 경제성 | `add_economics.py <실행 폴더>` | `grid_economics.csv` |
 | 4 | 시드 요약 | `summarize_results.py <폴더들>` | `results_summary.csv` |
 | 5 | 완전정보 상한 | `upper_bound.py --stage develop` | `upper_bound.csv` |
-| 6 | 설정·칸 고정 | 팀 결정, 2014 가설 등록 | — |
-| 7 | **최종 평가 (2012~13 → 2014, 한 번만)** | `run.py --stage final` | `test_*.csv`, `final_model.pt` |
-| 8 | 최종 경제성·요약·상한 | 3~5를 final 결과에 실행 | 2014 결과표 |
+| 6 | 기준선과 합격선 | `reference_lines.py --stage develop --runs <폴더>` | `reference_lines.csv` |
+| 7 | 설정·칸 고정 | 팀 결정, 2014 가설 등록 | — |
+| 8 | **최종 평가 (2012~13 → 2014, 한 번만)** | `run.py --stage final` | `test_*.csv`, `final_model.pt` |
+| 9 | 최종 경제성·요약·상한·기준선 | 3~6을 final 결과에 실행 | 2014 결과표 |
 
 **개발 실험 (공장·시드마다 실행)**
 
@@ -88,12 +90,23 @@ python -m venv .venv
 .venv\Scripts\python upper_bound.py --stage develop --output outputs\1122\upper_bound.csv
 ```
 
+**기준선과 합격선 (학습 없음, 27칸 약 30초)**
+
+```powershell
+.venv\Scripts\python reference_lines.py --stage develop --runs outputs\1122 --output outputs\1122\reference_lines.csv
+```
+
+- 칸마다 마진 규칙의 순절감·본전 설치비율, 차익 상한(기본요금을 0으로 둔 LP), 완전정보 상한, **본전 합격선**, RL 시드 중앙값의 **달성률**을 한 줄로 만듭니다.
+- 합격선과 달성률은 마진 규칙의 본전 설치비율을 0, 완전정보 상한을 1로 놓은 위치입니다. 합격선이 1보다 크면 완전정보로 운영해도 본전이 안 되는 칸입니다.
+- `--runs`의 실행 폴더에는 `add_economics.py`를 먼저 돌려 둡니다. 새 RL 후보를 비교할 때는 그 후보의 실행 폴더를 `--runs`로 지정합니다.
+
 **최종 평가 (설정과 칸을 고정한 뒤 한 번만)**
 
 ```powershell
 .venv\Scripts\python run.py --stage final --factory A --seed 0 --power-percent 5 --output outputs\final\final_A_s0
 .venv\Scripts\python add_economics.py outputs\final\final_A_s0
 .venv\Scripts\python upper_bound.py --stage final --output outputs\final\upper_bound.csv
+.venv\Scripts\python reference_lines.py --stage final --power-percent 5 --runs outputs\final --output outputs\final\reference_lines.csv
 ```
 
 - 2014 결과를 본 뒤에는 설정, 칸, 판정 기준을 바꾸지 않습니다.
@@ -113,7 +126,7 @@ python -m venv .venv
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
-| 단위 테스트 | `unittest discover` | 41개 통과 |
+| 단위 테스트 | `unittest discover` | 41개 통과 (마진 규칙·합격선 테스트를 더한 뒤 44개 통과) |
 | 데이터 | `settings.json`의 `data_sha256`과 대조 | A·B·C 일치 |
 | 학습 재현 | A 시드 0 5%·1시간, C 시드 1 5%·4시간을 다시 학습 | `last_model.pt`, `best_model.pt`, 학습·검증 CSV 6개 모두 **바이트 단위로 같음** |
 | 상한 재현 | `upper_bound.py --stage develop` | 5,250회 54행이 저장본과 같음 |
@@ -132,6 +145,7 @@ python -m venv .venv
 | `<실행>/grid_economics.csv` | 정책·칸별 설치비, O&M, NPV, 본전 설치비율, 회수기간 |
 | `results_summary.csv` | 여러 시드를 모은 표. RL 마지막 모델의 평균·최소·최대, 본전 설치비율, 유망 칸 |
 | `upper_bound.csv` | 완전정보 LP의 요금 분해, 순절감, 본전 설치비율. 달성할 수 없는 참고선 |
+| `reference_lines.csv` | 칸별 마진 규칙, 차익 상한, 완전정보 상한, 피크 몫, 본전 합격선, RL 달성률 |
 | `<칸>/training.csv` | 월별 순절감, 보상, loss, 탐험 확률, 마스킹 시간 |
 | `<칸>/validation_history.csv` | develop: 검증 회차별 순절감과 최고 체크포인트 |
 | `<칸>/last_validation_annual.csv`, `last_validation_monthly.csv` | develop 마지막 모델의 연간·월별 결과 (**보고 기준**) |

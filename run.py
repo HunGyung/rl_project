@@ -28,7 +28,7 @@ from ess.annual_env import AnnualESSEnv
 from ess.data import load_year
 from ess.dqn import train, greedy, DuelingQ
 from ess.forecaster import QuantileForecaster
-from ess.rules import percentile_thresholds
+from ess.rules import margin_flags, percentile_thresholds
 from ess.tariff_engine import original_monthly_peaks
 
 ROOT = Path(__file__).resolve().parent
@@ -69,7 +69,11 @@ def forecasts_for_year(months, forecaster):
 
 
 def run_policy(env, policy, model=None, limits=None):
-    """env.reset()부터 연말까지 한 정책으로 운전한다. 결정은 모두 시간 시작 시점 정보로 한다."""
+    """env.reset()부터 연말까지 한 정책으로 운전한다. 결정은 모두 시간 시작 시점 정보로 한다.
+
+    rule_margin(마진 규칙)은 POLICIES에 넣지 않아 run.py의 결과 파일은 바뀌지 않는다.
+    reference_lines.py가 학습 없이 따로 계산한다."""
+    margin = margin_flags(env) if policy == "rule_margin" else None
     state, done = env.reset(), False
     while not done:
         _, band, _ = env.tariffs[env.i]
@@ -77,6 +81,9 @@ def run_policy(env, policy, model=None, limits=None):
         target = None
         if policy == "rl":
             action = greedy(model, state, mask)
+        elif policy == "rule_margin":
+            charge_worth, discharge_worth = margin[env.i]
+            action = (0 if charge_worth else 2) if band == 0 else (4 if discharge_worth else 2)
         elif band == 0:
             action = 0
         elif policy == "rule_tou":
