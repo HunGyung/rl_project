@@ -167,6 +167,25 @@ class LPMPCTests(unittest.TestCase):
         self.assertGreater(peak_hour["discharge_kw"], 0)
         self.assertLess(peak_hour["grid_kw"], 180.0)
 
+    def test_full_battery_held_for_a_later_peak_is_not_released_by_self_discharge(self):
+        # 9시(겨울 중간부하)에 가득 찬 배터리, 10·11시(최대부하)에 큰 피크 예상: LP는 가득 찬 채로 들고 가려 한다(e1 = 상한).
+        # 자가방전 손실(시간당 약 0.0008%)이 허용 오차 0.001 kWh를 넘도록 용량을 400 kWh로 키운다 (공장 설비는 81 kWh 이상).
+        cfg = dict(self.cfg, self_discharge_per_day=0.0002)
+        rows = [(d, 1800.0 if d.hour in (10, 11) else 1000.0) for d, _ in self.rows]
+        forecasts = [x for _, x in rows]
+        horizons = [np.array(forecasts[i:], dtype=float) for i in range(24)]
+        opening = {month_index(datetime(2011, 12, 1)): 1200.0}
+        env = LPMPCAnnualESSEnv({1: rows}, cfg, 2000, forecasts, horizons, opening)
+        env.reset()
+        while env.i < 9:
+            env.step(2)
+        env.energy = env.e_max
+        self.assertGreater(env._solve_mpc_plan()[1], env.e_max - 0.01)
+        mask = env.action_mask()
+        # 이전(팀원 원본): 모든 행동이 예비 부족 → 피크 상한만 보는 대체 규칙 → 차익 방전 3·4 허용
+        self.assertTrue(mask[2])
+        self.assertFalse(mask[3] or mask[4])
+
     def test_blocked_hour_overrides_the_lp_defense(self):
         env = self.env()
         env.blocked = frozenset({self.rows[18][0]})

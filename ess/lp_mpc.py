@@ -7,12 +7,16 @@ RL은 차익 행동 5개(0:+P, 1:+P/2, 2:0, 3:−P/2, 4:−P)만 고른다.
   0시간 뒤 = 기존 τ 예측기, 1시간 뒤부터 = 학습 연도의 (하루 유형 × 시각) τ 분위 프로파일 + 직전 완료 구간 잔차 × 0.85^h.
 조정값(래칫 대상 달 피크 가중치 6배, 잔차 감쇠 0.85)은 팀원 값 그대로이며 2013 결과를 보고 바꾸지 않는다.
 이식하면서 바꾼 것: 환경의 공통 step을 그대로 쓰도록 요청 계산만 덮어쓴다(보상 · 정산 · 기록은 기본 환경과 같다).
+이식하면서 고친 것 (2026-12-03, 본 실행 전 점검): 배터리가 가득 찬 상태에서 LP가 가득 찬 채로 들고 있기(e1 = 상한)를
+계획하면, 충전은 SoC 상한 마스크로 막혀 있고 대기도 자가방전(시간당 약 0.0008%)만큼 e1보다 낮아져 모든 행동이 예비 부족으로
+판정됐다. 그러면 마지막 대체 규칙(피크 상한만 확인)으로 넘어가 차익 방전까지 허용돼 LP가 지키려던 예비가 무력화됐다.
+충전할 수 없을 때는 대기 후 에너지를 예비 기준으로 쓴다.
 """
 import numpy as np
 from scipy.optimize import linprog
 
 from .annual_env import AnnualESSEnv
-from .battery import dispatch
+from .battery import dispatch, energy_after_self_discharge
 from .forecaster import day_type
 from .tariff_engine import RATCHET_MONTHS
 
@@ -135,6 +139,9 @@ class LPMPCAnnualESSEnv(AnnualESSEnv):
         predicted = float(self.forecasts[self.i])
         measured_now = self.tariffs[self.i][1] > 0
         requests = self._arbitrage_requests()
+        if not mask[0]:
+            # 가득 차 충전할 수 없으면 자가방전으로 줄어드는 만큼은 예비 부족으로 보지 않는다.
+            reserve = min(reserve, energy_after_self_discharge(self.energy, self.capacity, self.cfg) - 1e-9)
         safe, next_energy = mask.copy(), []
         for a, request in enumerate(requests):
             if not mask[a]:
