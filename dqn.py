@@ -61,8 +61,9 @@ def train(env, cfg, episodes, seed, on_episode=None):
         # 월말은 로그 경계이다. 실제 종료 여부는 환경이 연말에만 돌려준다.
         while env.i < month_end:
             epsilon = max(0.05, 1 - 0.95 * steps / decay_steps)
-            upper_masked_hours += int(not mask[0])
-            lower_masked_hours += int(not mask[4])
+            # 피크 방어 행동을 강제한 시간은 SoC 한도로 마스킹한 시간과 구분한다.
+            upper_masked_hours += int(mask[2] and not mask[0])
+            lower_masked_hours += int(mask[2] and not mask[4])
             if random.random() < epsilon:
                 action = int(random.choice(np.flatnonzero(mask)))
             else:

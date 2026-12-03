@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from annual_env import AnnualESSEnv
+from annual_env import AnnualESSEnv, PEAK_LOOKAHEAD_HOURS
 from ess_env import load_year
 from dqn import train, greedy, DuelingQ
 from forecaster import QuantileForecaster
@@ -96,15 +96,23 @@ class Evaluator:
     직전 해는 설치 시점의 원래 피크로만 쓴다. steady는 설치 첫해부터 평가 연도를 되풀이하므로,
     모델이 학습 연도에서 외운 피크 절감이 평가 성적에 들어가지 않는다."""
 
-    def __init__(self, cfg, maximum, target_months, prior_months, forecast_at, limit_at, passes=WARMUP_PASSES):
+    def __init__(self, cfg, maximum, target_months, prior_months, forecast_at, limit_at, passes=WARMUP_PASSES,
+                 *, lookahead_at=None, soc_reserve=False, peak_defense_override=False):
         self.prior_peaks = original_monthly_peaks(prior_months, cfg)
         self.passes = passes
         dates = [date for date, _ in flat(target_months)]
-        self.target_env = AnnualESSEnv(target_months, cfg, maximum, [forecast_at[d] for d in dates], self.prior_peaks)
+        forecasts = [forecast_at[d] for d in dates]
+        future = None if lookahead_at is None else [lookahead_at[d] for d in dates]
+        self.target_env = AnnualESSEnv(target_months, cfg, maximum, forecasts, self.prior_peaks)
+        self.rl_env = self.target_env
+        if future is not None or soc_reserve or peak_defense_override:
+            self.rl_env = AnnualESSEnv(target_months, cfg, maximum, forecasts, self.prior_peaks,
+                                       lookahead_forecasts=future, soc_reserve=soc_reserve,
+                                       peak_defense_override=peak_defense_override)
         self.limits = [limit_at[d] for d in dates]
 
     def run(self, scenario, policy, model=None):
-        env = self.target_env
+        env = self.rl_env if policy == "rl" else self.target_env
         if scenario == "year1":
             env.set_opening(self.prior_peaks)
         elif scenario == "steady":
@@ -215,6 +223,14 @@ def main():
     parser.add_argument("--eval-every", type=int, default=12, help="develop: validate every N monthly episodes and at the end")
     parser.add_argument("--power-percent", type=int, choices=POWER_PERCENTAGES, help="Run only this output percentage")
     parser.add_argument("--duration-hours", type=int, choices=DURATIONS_HOURS, help="Run only this duration")
+    parser.add_argument("--peak-lookahead", action="store_true",
+                        help="Add four-hour predicted peak excess and discharge energy shortage to the observation")
+    parser.add_argument("--soc-reserve", action="store_true",
+                        help="RL: reserve one hour of rated discharge except at predicted ratchet peaks")
+    parser.add_argument("--peak-defense-override", action="store_true",
+                        help="RL: force forecast-based discharge at predicted ratchet peaks when discharge is available")
+    parser.add_argument("--log-last-hourly", action="store_true",
+                        help="Develop: also save hourly validation traces for the last model")
     parser.add_argument("--cycle-life", type=float,
                         help="Cycle life scenario (default config.json 5250 = PNNL 4,200 full-depth cycles / 0.8; "
                              "conservative replacement at 80%% capacity: 2400)")
@@ -245,10 +261,15 @@ def main():
     by_year = lambda year: {k: v for k, v in all_months.items() if k[0] == year}
     training = {k: v for k, v in all_months.items() if k[0] in train_years}
     maximum = max(x for _, x in flat(by_year(SIZE_BASE_YEAR)))
-    forecaster = QuantileForecaster(training, cfg, tau=cfg["forecaster_tau"])
+    horizon = PEAK_LOOKAHEAD_HOURS if args.peak_lookahead else 1
+    forecaster = QuantileForecaster(training, cfg, tau=cfg["forecaster_tau"], horizon_hours=horizon)
     # 모든 시간의 예측 · 분위수 규칙 기준을 이어진 시간축에서 한 번에 만든다 (각 값은 그 시각 이전 정보만 사용).
     all_rows = flat(all_months)
     forecast_at = {date: value for (date, _), value in zip(all_rows, forecasts_for_year(all_months, forecaster))}
+    lookahead_at = None
+    if args.peak_lookahead:
+        lookahead_at = {date: [forecaster.predict(all_rows, i, offset) for offset in range(1, horizon)]
+                        for i, (date, _) in enumerate(all_rows)}
     limit_at = dict(zip((date for date, _ in all_rows), percentile_thresholds(all_rows, **PERCENTILE_RULE)))
 
     prior_year = evaluate_year - 1
@@ -256,8 +277,13 @@ def main():
 
     grid = list(product((args.power_percent,) if args.power_percent is not None else POWER_PERCENTAGES,
                         (args.duration_hours,) if args.duration_hours is not None else DURATIONS_HOURS))
+    lookahead_suffix = f"_lookahead{horizon}" if args.peak_lookahead else ""
+    if args.soc_reserve:
+        lookahead_suffix += "_socreserve"
+    if args.peak_defense_override:
+        lookahead_suffix += "_defense"
     out = args.output or ROOT / "outputs" / datetime.now().strftime(
-        f"{args.stage}_{args.factory}_%Y%m%d_%H%M%S_seed{args.seed}_cycle{cfg['cycle_life']:g}")
+        f"{args.stage}_{args.factory}_%Y%m%d_%H%M%S_seed{args.seed}_cycle{cfg['cycle_life']:g}{lookahead_suffix}")
     out.mkdir(parents=True, exist_ok=False)
     metadata = dict(stage=args.stage, factory=args.factory, grid=grid, seed=args.seed, episodes=args.episodes,
                     eval_every=args.eval_every if args.stage == "develop" else None,
@@ -279,6 +305,8 @@ def main():
                                 "operation charges the cycle part per DC kWh",
                     train_max_kw=maximum, data_sha256=data_hash, replay_mode="per", n_step=1,
                     observation_timing="hour_start_completed_intervals_only",
+                    peak_lookahead_hours=horizon if args.peak_lookahead else 0,
+                    soc_reserve=args.soc_reserve, peak_defense_override=args.peak_defense_override,
                     soc_mask="upper_charge_lower_discharge", forecaster=forecaster.report,
                     percentile_rule=dict(PERCENTILE_RULE, history="same hour of previous calendar days"),
                     settlement="SoC carried across months, shortage settled at the end of each annual run",
@@ -293,11 +321,19 @@ def main():
         case_out = out / size
         case_out.mkdir()
         case_cfg = dict(cfg, power_fraction=power / 100, duration_hours=hours)
-        train_env = AnnualESSEnv(training, case_cfg, maximum, [forecast_at[d] for d, _ in flat(training)])
+        train_dates = [date for date, _ in flat(training)]
+        future = None if lookahead_at is None else [lookahead_at[d] for d in train_dates]
+        train_env = AnnualESSEnv(training, case_cfg, maximum, [forecast_at[d] for d in train_dates],
+                                 lookahead_forecasts=future, soc_reserve=args.soc_reserve,
+                                 peak_defense_override=args.peak_defense_override)
         train_env.set_opening(train_env.as_previous_year(original_monthly_peaks(training, case_cfg)))
-        evaluator = Evaluator(case_cfg, maximum, target_months, prior_months, forecast_at, limit_at)
+        evaluator = Evaluator(case_cfg, maximum, target_months, prior_months, forecast_at, limit_at,
+                              lookahead_at=lookahead_at, soc_reserve=args.soc_reserve,
+                              peak_defense_override=args.peak_defense_override)
         case_settings = dict(metadata, config=case_cfg, power_kw=train_env.power, capacity_kwh=train_env.capacity,
                              degradation_krw_per_dc_kwh=train_env.degradation_per_dc_kwh,
+                             reserved_soc_floor=(case_cfg["soc_min"] + train_env.reserve_kwh / train_env.capacity
+                                                 if args.soc_reserve else None),
                              observation_size=train_env.obs_dim, action_count=train_env.n_actions)
         save_settings(case_out, case_settings)
         print(f"\n[{index}/{len(grid)}] {args.factory} {size} ({train_env.power:.1f} kW, {train_env.capacity:.1f} kWh, "
@@ -332,9 +368,11 @@ def run_case(out, train_env, evaluator, cfg, args, label):
         checkpoint = BestCheckpoint(evaluator, out, args.eval_every, args.episodes)
         model, logs = train(train_env, cfg, args.episodes, args.seed, checkpoint)
         torch.save(model.state_dict(), out / "last_model.pt")
-        last_summaries, _ = evaluator.evaluate(model, policies=("rl",), collect_traces=False)
+        last_summaries, last_traces = evaluator.evaluate(model, policies=("rl",), collect_traces=args.log_last_hourly)
         write_csv(out / "last_validation_monthly.csv", last_summaries)
         write_csv(out / "last_validation_annual.csv", annual_rows(last_summaries))
+        if args.log_last_hourly:
+            write_csv(out / "last_validation_hourly.csv", last_traces)
         for scenario in SCENARIOS:
             extra[scenario] = dict(best_episode=checkpoint.best_episode,
                                    rl_last_net_won=rl_net(last_summaries, scenario))

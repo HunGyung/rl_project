@@ -1,7 +1,7 @@
 """이번 시간 사용량 예측기: 선형 분위수 회귀 (방식 B).
 
 매시간 시작 시점에 t−1까지 완료된 구간만으로 이번 구간 사용량의 τ 분위수(기본 0.95)를 예측한다.
-학습은 Train 연도(2012)로만 한다. 근거·실험: 팀 공유 문서 "예측기 선택".
+학습은 단계별 학습 연도로만 한다. 여러 시간을 예측할 때는 각 시간에 별도 회귀를 적합한다.
 
   예측(τ) = w0 + w1·L(t−1) + w2·p(t) + w3·(L(t−1) − p(t−1))
     L(t−1) : 직전 완료 구간 사용량
@@ -26,7 +26,7 @@ def day_type(date, cfg):
 class QuantileForecaster:
     START = 168          # 학습 행렬은 첫 주 이후부터 만든다 (sandbox 실험과 같은 구간)
 
-    def __init__(self, train_months, cfg, tau=0.95):
+    def __init__(self, train_months, cfg, tau=0.95, horizon_hours=1):
         self.cfg, self.tau = cfg, float(tau)
         rows = [r for m in sorted(train_months) for r in train_months[m]]
         dates = [d for d, _ in rows]
@@ -38,13 +38,24 @@ class QuantileForecaster:
             for h in range(24):
                 sel = (dt == k) & (hr == h)
                 self.profile[k, h] = load[sel].mean() if sel.any() else load[hr == h].mean()
-        t = np.arange(self.START, len(load))
-        p, p1 = self.profile[dt[t], hr[t]], self.profile[dt[t - 1], hr[t - 1]]
-        X = np.column_stack([np.ones(len(t)), load[t - 1], p, load[t - 1] - p1])
-        self.w = self._fit(X, load[t])
-        pred = X @ self.w
-        self.report = {"tau": self.tau, "train_coverage": float(np.mean(load[t] <= pred)),
-                       "weights": [float(x) for x in self.w]}
+        if not 1 <= horizon_hours <= len(load) - self.START:
+            raise ValueError("Not enough training hours for the forecast horizon")
+        weights, reports = [], []
+        for offset in range(horizon_hours):
+            origin = np.arange(self.START, len(load) - offset)
+            target = origin + offset
+            p = self.profile[dt[target], hr[target]]
+            p1 = self.profile[dt[origin - 1], hr[origin - 1]]
+            last = load[origin - 1]
+            features = np.column_stack([np.ones(len(origin)), last, p, last - p1])
+            w = self._fit(features, load[target])
+            weights.append(w)
+            reports.append(dict(weights=w.tolist(), train_coverage=float(np.mean(load[target] <= features @ w))))
+        self.w = weights[0]
+        self.future_weights = weights[1:]
+        self.report = dict(tau=self.tau, **reports[0])
+        if self.future_weights:
+            self.report["future_hours"] = dict(enumerate(reports[1:], 1))
 
     def _fit(self, X, y):
         n, k = X.shape
@@ -59,11 +70,12 @@ class QuantileForecaster:
     def _p(self, date):
         return self.profile[day_type(date, self.cfg), date.hour]
 
-    def predict(self, rows, i):
-        """rows[i] 구간의 τ 분위수 예측. rows[i]의 사용량은 읽지 않는다 (시각만 사용)."""
+    def predict(self, rows, i, offset=0):
+        """시각 i에서 i+offset 구간을 예측한다. 직전 완료 구간의 사용량만 읽는다."""
         date = rows[i][0]
         prev = date - timedelta(hours=1)
-        p, p1 = self._p(date), self._p(prev)
+        p, p1 = self._p(date + timedelta(hours=offset)), self._p(prev)
         # 에피소드 첫 시간만 평균 패턴을 쓰고, 다음 월부터는 실제 직전 완료 구간을 쓴다.
         l1 = rows[i - 1][1] if i > 0 else p1
-        return float(max(0.0, self.w @ np.array([1.0, l1, p, l1 - p1])))
+        weights = self.w if offset == 0 else self.future_weights[offset - 1]
+        return float(max(0.0, weights @ np.array([1.0, l1, p, l1 - p1])))

@@ -1,6 +1,6 @@
 import json
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -76,6 +76,78 @@ class AnnualRatchetTests(unittest.TestCase):
             states.append(env.step(2)[0])
         np.testing.assert_array_equal(states[0], states[1])
         self.assertAlmostEqual(envs[0].forecasts[1], 100.0)
+
+    def test_future_forecasts_use_the_same_completed_hour(self):
+        forecaster = QuantileForecaster.__new__(QuantileForecaster)
+        forecaster.cfg = self.cfg
+        forecaster.profile = np.full((3, 24), 80.0)
+        forecaster.w = np.array([0.0, 1.0, 0.0, 0.0])
+        forecaster.future_weights = [np.array([offset, 1.0, 0.0, 0.0]) for offset in range(1, 4)]
+        dates = [self.jan + timedelta(hours=offset) for offset in range(-1, 4)]
+        for next_load in (60.0, 500.0):
+            rows = list(zip(dates, [100.0, *[next_load] * 4]))
+            self.assertEqual([forecaster.predict(rows, 1, offset) for offset in range(4)], [100, 101, 102, 103])
+
+    def test_peak_lookahead_uses_metered_hours_and_current_month(self):
+        self.cfg["demand_floor_fraction"] = 0.0
+        january = [datetime(2012, 1, 31, hour) for hour in range(20, 24)]
+        february = [datetime(2012, 2, 1, hour) for hour in range(3)]
+        months = {1: [(date, 100.0) for date in january], 2: [(date, 100.0) for date in february]}
+        future = [[130, 170, 1000], *([[1000, 1000, 1000]] * 6)]
+        opening = {month_index(datetime(2011, 12, 1)): 100}
+        env = AnnualESSEnv(months, self.cfg, 1000, [110, 100, 120, 100, 100, 100, 100], opening,
+                           lookahead_forecasts=future)
+        state = env.reset()
+        available = (0.5 - 0.1) * env.capacity * env.eta
+        self.assertEqual(state.shape, (52,))
+        np.testing.assert_allclose(state[-2:], [70 / env.power, (110 - available) / env.capacity])
+        env.step(2)
+        state = env.step(2)[0]
+        np.testing.assert_allclose(state[-2:], [20 / env.power, 0.0])
+        for _ in range(5):
+            state, _, done, _ = env.step(2)
+        self.assertTrue(done)
+        np.testing.assert_array_equal(state, np.zeros(52))
+
+    def test_reserve_masks_and_clips_without_adding_energy(self):
+        cfg = dict(self.cfg, duration_hours=4, initial_soc=0.4)
+        months = {1: [(self.jan, 100.0), (self.jan + timedelta(hours=1), 100.0)]}
+        opening = {month_index(datetime(2011, 12, 1)): 150}
+        env = AnnualESSEnv(months, cfg, 120, [100, 200], opening, soc_reserve=True)
+        env.reset()
+        self.assertTrue(env.action_mask()[4])
+        _, _, _, info = env.step(4)
+        reserve_soc = cfg["soc_min"] + 1 / (4 * env.eta)
+        self.assertAlmostEqual(info["soc"], reserve_soc)
+        self.assertGreater(info["clipped_kw"], 0.0)
+        self.assertFalse(env.action_mask()[4])  # 경부하에서는 높은 예측만으로 예비량을 해제하지 않는다.
+        env.energy = env.capacity * 0.2
+        _, _, _, info = env.step(4)
+        self.assertAlmostEqual(info["soc"], 0.2)
+        self.assertEqual(info["discharge_kw"], 0.0)
+
+    def test_metered_ratchet_risk_releases_reserve_and_can_force_peak_defense(self):
+        cfg = dict(self.cfg, duration_hours=4, initial_soc=0.2)
+        opening = {month_index(datetime(2011, 12, 1)): 150}
+        for override in (False, True):
+            with self.subTest(override=override):
+                env = AnnualESSEnv({1: self.months[1]}, cfg, 120, [200], opening,
+                                   soc_reserve=True, peak_defense_override=override)
+                env.reset()
+                np.testing.assert_array_equal(env.action_mask(), [not override] * 5 + [True])
+                _, _, done, info = env.step(5)
+                self.assertTrue(done)
+                self.assertAlmostEqual(info["soc"], cfg["soc_min"])
+                self.assertTrue(env.action_mask()[2])  # 학습기는 종료 상태의 마스크도 읽는다.
+
+    def test_reserve_and_override_are_inactive_outside_ratchet_months(self):
+        cfg = dict(self.cfg, duration_hours=4, initial_soc=0.2)
+        date = datetime(2012, 3, 2, 10)
+        env = AnnualESSEnv({3: [(date, 100)]}, cfg, 120, [200], soc_reserve=True, peak_defense_override=True)
+        env.reset()
+        np.testing.assert_array_equal(env.action_mask(), np.ones(6, dtype=bool))
+        _, _, _, info = env.step(4)
+        self.assertAlmostEqual(info["soc"], cfg["soc_min"])
 
     def test_optional_defense_target_changes_only_requested_power(self):
         env = self.env()

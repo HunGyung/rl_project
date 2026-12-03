@@ -6,15 +6,19 @@ import math
 import numpy as np
 
 from economics import degradation_krw_per_dc_kwh
-from ess_env import dispatch
-from tariff_engine import month_index, price_parts, ratchet_history, tariff
+from ess_env import dispatch, energy_after_self_discharge
+from tariff_engine import RATCHET_MONTHS, month_index, price_parts, ratchet_history, tariff
+
+
+PEAK_LOOKAHEAD_HOURS = 4
 
 
 class AnnualESSEnv:
     obs_dim = 50
     n_actions = 6
 
-    def __init__(self, months, cfg, train_max, forecasts, opening_history=None, ess_opening_history=None):
+    def __init__(self, months, cfg, train_max, forecasts, opening_history=None, ess_opening_history=None,
+                 *, lookahead_forecasts=None, soc_reserve=False, peak_defense_override=False):
         self.rows = tuple(row for month in sorted(months) for row in months[month])
         self.month_ends = tuple(accumulate(len(months[month]) for month in sorted(months)))
         if not self.rows or len(forecasts) != len(self.rows):
@@ -26,15 +30,37 @@ class AnnualESSEnv:
         self.power = self.scale * cfg["power_fraction"]
         self.capacity = self.power * cfg["duration_hours"]
         self.eta = math.sqrt(cfg["round_trip_efficiency"])
+        self.soc_reserve = soc_reserve
+        self.peak_defense_override = peak_defense_override
+        self.reserve_kwh = min(self.power / self.eta, (cfg["soc_max"] - cfg["soc_min"]) * self.capacity)
         # 방전 DC kWh당 사이클 열화비. 설비의 명목 지속시간 단가와 config의 사이클 수명으로 정한다.
         self.degradation_per_dc_kwh = degradation_krw_per_dc_kwh(cfg["duration_hours"], cfg["cycle_life"])
         self.floor = self.scale * cfg["contract_multiplier"] * cfg["demand_floor_fraction"]
         self.price_scale = max(max(rates) for rates in cfg["rates"].values()) + cfg["surcharge_per_kwh"]
         self.tariffs = tuple(tariff(date, cfg) for date, _ in self.rows)
+        self.peak_forecasts = None
+        if lookahead_forecasts is not None:
+            self.peak_forecasts = self._metered_lookahead(lookahead_forecasts)
+            self.obs_dim += 2
         self.first_month = month_index(self.rows[0][0])
         # 이력을 '직전 해'로 옮길 때 달력 월(래칫 대상 월)이 맞도록 12개월 단위로 민다.
         self.shift_months = 12 * math.ceil(len(self.month_ends) / 12)
         self.set_opening(opening_history, ess_opening_history)
+
+    def _metered_lookahead(self, future_forecasts):
+        future = np.asarray(future_forecasts, dtype=float)
+        if (future.shape != (len(self.rows), PEAK_LOOKAHEAD_HOURS - 1)
+                or not np.all(np.isfinite(future)) or np.any(future < 0)):
+            raise ValueError("Lookahead needs three nonnegative, finite future predictions per hour")
+        forecasts = np.column_stack((self.forecasts, future))
+        measured = [band > 0 for _, band, _ in self.tariffs]
+        for start, end in zip((0, *self.month_ends), self.month_ends):
+            for i in range(start, end):
+                # 당월 기준을 지키는 데 필요한 방전량만 센다.
+                count = min(PEAK_LOOKAHEAD_HOURS, end - i)
+                forecasts[i, :count] *= measured[i:i + count]
+                forecasts[i, count:] = 0.0
+        return forecasts
 
     def _window(self, history):
         return {m: p for m, p in (history or {}).items() if self.first_month - 11 <= m < self.first_month}
@@ -75,14 +101,29 @@ class AnnualESSEnv:
         self.month_start = self.i
         self.month_end = next(end for end in self.month_ends if end > self.i)
 
+    def _reserve_period(self):
+        return self.i < len(self.rows) and self.rows[self.i][0].month in RATCHET_MONTHS
+
+    def _peak_risk(self):
+        """현재 시간의 예측과 행동 전 청구 피크로만 방전 예비량을 해제한다."""
+        return self.tariffs[self.i][1] > 0 and self.forecasts[self.i] > self.peak
+
     def action_mask(self):
-        """상한의 충전과 하한의 방전을 제외. 대기는 항상 유효하다."""
+        """SoC 상·하한과 선택한 실험 규칙을 반영한다."""
         mask = np.ones(self.n_actions, dtype=bool)
         soc = self.energy / self.capacity
         if soc >= self.cfg["soc_max"] - 1e-9:
             mask[:2] = False
         if soc <= self.cfg["soc_min"] + 1e-9:
             mask[3:] = False
+        if (self.soc_reserve or self.peak_defense_override) and self._reserve_period():
+            available = energy_after_self_discharge(self.energy, self.capacity, self.cfg)
+            available -= self.cfg["soc_min"] * self.capacity
+            if self._peak_risk():
+                if self.peak_defense_override and mask[5] and available > 1e-9:
+                    mask[:5] = False
+            elif self.soc_reserve and available <= self.reserve_kwh + 1e-9:
+                mask[3:] = False
         return mask
 
     def observation(self):
@@ -106,6 +147,12 @@ class AnnualESSEnv:
                   self.base_peak / self.scale, self.base_raw_peak / self.scale]
         state += [peak / self.scale for peak in (*self.ess_carry, *self.base_carry)]
         state += [math.sin(month_angle), math.cos(month_angle)]
+        if self.peak_forecasts is not None:
+            excess = np.maximum(0.0, self.peak_forecasts[self.i] - self.peak)
+            available = max(0.0, self.energy - self.cfg["soc_min"] * self.capacity) * self.eta
+            # 한 시간 간격이므로 초과 kW의 합이 필요 방전량(kWh)이다.
+            shortage = max(0.0, excess.sum() - available)
+            state.extend((excess.max() / self.power, shortage / self.capacity))
         return np.asarray(state, dtype=np.float32)
 
     def step(self, action, *, peak_target_kw=None):
@@ -124,7 +171,9 @@ class AnnualESSEnv:
         # 실측 부하는 행동 요청을 결정한 다음 물리 한도와 요금에만 사용한다.
         load = self.rows[self.i][1]
         before = self.energy / self.capacity
-        charge, discharge, self.energy = dispatch(request, load, self.energy, self.power, self.capacity, self.eta, cfg)
+        reserve = self.reserve_kwh if self.soc_reserve and self._reserve_period() and not self._peak_risk() else 0.0
+        charge, discharge, self.energy = dispatch(request, load, self.energy, self.power, self.capacity, self.eta,
+                                                 cfg, reserve_kwh=reserve)
         grid = load + charge - discharge
         base_previous, previous = self.base_peak, self.peak
         if band > 0:
