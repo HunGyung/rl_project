@@ -151,5 +151,32 @@ class EconomicsTests(unittest.TestCase):
             self.assertEqual(rows["rl_best"]["bill_saving_won"], 30_000_000)
 
 
+
+class SensitivityParameterTests(unittest.TestCase):
+    """비용 민감도 (2026-12-04): 장비 · 설치 · 교체 · 폐기 단가 배수와 잔존가치 제외. 고정 O&M은 그대로."""
+
+    def setUp(self):
+        self.size = eco.Size(378.0, 756.0)
+
+    def test_defaults_are_unchanged(self):
+        self.assertEqual(eco.economics(self.size, 1e7, 5000.0),
+                         eco.economics(self.size, 1e7, 5000.0, cost_multiplier=1.0, residual_value=True))
+
+    def test_cost_multiplier_scales_capex_replacement_and_residual_but_not_om(self):
+        base = eco.economics(self.size, 1e7, 5000.0)
+        more = eco.economics(self.size, 1e7, 5000.0, cost_multiplier=1.1)
+        self.assertAlmostEqual(more["capex_krw"], 1.1 * base["capex_krw"])
+        self.assertAlmostEqual(more["residual_value_krw"], 1.1 * base["residual_value_krw"])
+        self.assertEqual(more["annual_fixed_om_krw"], base["annual_fixed_om_krw"])
+        self.assertLess(more["breakeven_ratio"], base["breakeven_ratio"])
+
+    def test_without_residual_value(self):
+        base = eco.economics(self.size, 1e7, 5000.0)
+        none = eco.economics(self.size, 1e7, 5000.0, residual_value=False)
+        self.assertEqual(none["residual_value_krw"], 0.0)
+        self.assertGreater(base["residual_value_krw"], 0.0)
+        self.assertLess(none["breakeven_ratio"], base["breakeven_ratio"])
+
+
 if __name__ == "__main__":
     unittest.main()

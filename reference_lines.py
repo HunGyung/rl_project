@@ -17,6 +17,7 @@
                     1보다 크면 완전정보로 운영해도 본전이 안 된다.
   rl_*              --runs 폴더의 RL 마지막 모델 본전 설치비율(시드별). add_economics.py를 먼저 실행해야 한다.
   rl_attainment_median       RL 시드 중앙값을 같은 축(마진 규칙 0, 완전정보 상한 1)에 놓은 값
+  *_year1_bill_saving_won, *_year1_discharge_kwh, power_kw, capacity_kwh  비용 민감도(sensitivity.py) 입력 (12-04)
 
 develop은 2013, final은 2014를 계산한다. final은 2014 평가를 마친 뒤에만 실행한다.
 """
@@ -146,6 +147,14 @@ def solve_case(job):
         pass_line_mixed=rounded(pass_line(m_margin["breakeven_ratio"], m_upper["breakeven_ratio"])),
         peak_share_of_upper_steady=rounded(peak_share("steady")),
         margin_share_of_arbitrage_steady=rounded(margin_share("steady")),
+        # 비용 민감도(sensitivity.py) 입력: year1 요금 절감(열화비 전)과 방전량 (2026-12-04 추가)
+        margin_year1_bill_saving_won=round(margin["year1"]["bill_saving_won"]),
+        margin_year1_discharge_kwh=round(margin["year1"]["discharge_kwh"], 1),
+        arbitrage_upper_year1_bill_saving_won=round(arbitrage["year1"]["bill_saving_won"]),
+        arbitrage_upper_year1_discharge_kwh=round(arbitrage["year1"]["discharge_kwh"], 1),
+        upper_year1_bill_saving_won=round(upper["year1"]["bill_saving_won"]),
+        upper_year1_discharge_kwh=round(upper["year1"]["discharge_kwh"], 1),
+        power_kw=round(env.power, 6), capacity_kwh=round(env.capacity, 6),
         rl_seeds=len(rl), rl_breakeven_median=rounded(rl_median),
         rl_breakeven_min=rounded(min(rl) if rl else None), rl_breakeven_max=rounded(max(rl) if rl else None),
         rl_attainment_median=rounded(attainment))

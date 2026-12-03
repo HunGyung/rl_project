@@ -157,6 +157,25 @@ python -m venv .venv
 - `judge`: B0-y1 대비 통과 기준 1~5를 칸마다(`judge_cells.csv`), 후보마다(`judge_summary.csv`) 판정합니다.
 - `run.py`의 입력 준비(데이터·예측·분위수 기준·후보 환경)는 `StageInputs`로 묶어 두 스크립트가 같이 씁니다.
 
+### 2-2. 2014 평가 도구 (2026-12-04, 사전 등록 `docs/03_3차_최종발표/최종_계획서.md` 7절)
+
+2014를 보기 전에 정의를 고정하고 2013(develop)으로 리허설했습니다(`outputs/1204_rehearsal`). 12-03 규칙·B0-y1 지표와 값이 모두 같습니다.
+
+```powershell
+.venv\Scripts\python judge_candidates.py rules --stage final --rule rule_margin S3_rated --output outputs\final\rules_final.csv
+.venv\Scripts\python judge_candidates.py measure --variant B0-y1 outputs\final\B0-y1\final_A_s0 ... --output outputs\final\metrics_B0-y1.csv
+.venv\Scripts\python judge_candidates.py robust --variant B0-y1 outputs\final\B0-y1\final_A_s0 ... --rule-stage final --output outputs\final\robust_final.csv
+.venv\Scripts\python judge_candidates.py table --metrics outputs\final\metrics_B0-y1.csv outputs\final\metrics_K2.csv --rules outputs\final\rules_final.csv --output outputs\final\table_final.csv
+.venv\Scripts\python sensitivity.py --reference outputs\final\reference_lines.csv --runs outputs\final\B0-y1 --output outputs\final\sensitivity_final.csv
+.venv\Scripts\python spike_structure.py --stage final --output outputs\final\spike_final.csv
+```
+
+- `rules --stage final`: 마진 규칙과 S3_rated를 2014에서 평가합니다(학습 없음).
+- `robust`: 학습한 정책을 고정하고 평가 연도 부하 ×0.90·0.99·1.01·1.10, 왕복 효율 0.78·0.88에서 year1을 다시 평가합니다. 마진 규칙은 기준 효율로 정한 판단표를 그대로 씁니다. 기준 조건이 실행 기록과 다르면 멈춥니다. `<output>_summary.csv`에 시드 중앙값·범위와 기준 대비 변화가 나옵니다. 판정은 하지 않습니다.
+- `table`: 변형(B0-y1, K2)과 규칙의 칸별 M1·M2 시드 중앙값과 시드별 값, 기본요금을 줄인 시드의 D5 (K2 사후 참고표).
+- `sensitivity.py`: 운전은 그대로 두고 장비·설치·교체·폐기 단가 ×0.5·0.7·0.9·1.1·1.3, PNNL 2030 단가, 할인율 3·8%, 잔존가치 제외에서 본전 설치비율을 다시 계산합니다. `reference_lines.py`가 12-04부터 기록하는 year1 요금 절감·방전량 열을 씁니다. 기준 시나리오가 `reference_lines.csv`와 다르면 멈춥니다.
+- `spike_structure.py`: 원래 운영의 청구 기준 피크(가장 많은 달의 청구를 정한 계량 시간), 래칫 이월로 잠긴 달 수, 피크의 폭(1·3·5% 안의 시간 수), 월 최대 시각의 예측 적중, 방어가 필요하다고 알 수 있는 시간 수.
+
 ## 3. 재현 확인
 
 코드나 PC가 바뀌면 먼저 한 칸을 다시 돌려 `outputs/1122`와 비교합니다. 이전 B0와 같은 학습 조건이 되도록 `--training-opening carry`를 붙입니다.
