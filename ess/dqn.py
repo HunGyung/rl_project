@@ -30,6 +30,8 @@ def train(env, cfg, episodes, seed, on_episode=None, carry_peaks=True):
     """carry_peaks=True : 2회차부터 직전 회차의 피크 기록을 직전 해 이력으로 이어받는다 (2026-12-02까지의 B0).
     carry_peaks=False: 모든 회차를 env의 시작 이력(set_opening)으로 다시 시작한다 (설치 첫해 year1과 같은 조건).
     cfg["loss"]: "huber"(기본, smooth L1) 또는 "mse" (후보 K5, 2026-12-03)."""
+    if carry_peaks and getattr(env, "restart_each_year", False):
+        raise ValueError("Yearly restarts (year1 training) cannot carry peaks across passes")
     loss_name = cfg.get("loss", "huber")
     if loss_name not in ("huber", "mse"):
         raise ValueError(f"Unknown loss: {loss_name}")
@@ -65,7 +67,7 @@ def train(env, cfg, episodes, seed, on_episode=None, carry_peaks=True):
         month_end = env.month_ends[month_index]
         losses = []
         upper_masked_hours = lower_masked_hours = 0
-        # 월말은 로그 경계이다. 실제 종료 여부는 환경이 연말에만 돌려준다.
+        # 월말은 로그 경계이다. 실제 종료 여부는 환경이 연말에만 돌려준다 (해마다 다시 시작하면 매 연말).
         while env.i < month_end:
             epsilon = max(0.05, 1 - 0.95 * steps / decay_steps)
             upper_masked_hours += int(not mask[0])

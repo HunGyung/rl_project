@@ -61,6 +61,7 @@ python -m venv .venv
 
 > **2026-12-03 변경 (브랜치 `year1-primary`):** 주 지표를 설치 첫해(`year1`)로 바꿨습니다.
 > - 학습: `run.py`의 기본값이 `--training-opening year1`입니다. 모든 학습 회차를 원래 운영 피크(직전 해 이력)로 다시 시작합니다. 이전 B0(`outputs/1122`)는 `--training-opening carry`로 재현합니다.
+> - **final 학습 (2026-12-04):** 학습 데이터가 2012~2013 두 해이므로, year1에서는 해마다 따로 끝나고 다시 시작합니다. 2012년 말에 종료(done)와 잔량 정산을 하고, 2013년은 초기 SoC와 **원래 운영의 2012 피크**로 시작합니다. 이전에는 2년이 한 에피소드라 2013년이 ESS가 만든 2012 피크를 이어받는 2년차 조건이었습니다. 2012년의 시작 이력은 develop과 같습니다. develop(한 해)은 바뀌지 않으며, C 시드 0 5%·1시간이 B0-y1과 바이트 단위로 같습니다.
 > - 경제성: `breakeven_ratio`·`npv_won`·`pass_line` 등 주 값은 15년 모두 year1 절감으로 계산합니다(보수적 하한). 이전 식(1년차 year1 + 2~15년차 steady)은 `mixed_*`, `*_mixed` 열로 함께 남깁니다.
 > - 기준선: `peak_share_of_upper`, `margin_share_of_arbitrage`는 year1 순절감 기준이고, steady 값은 `*_steady` 열입니다.
 > - 이유: steady는 평가 연도 부하가 반복된다고 가정해 3회차 상태에 그해 뒤쪽 달의 피크가 미리 들어갑니다. 또 이전 학습은 20회차 중 19회차가 steady와 같은 상태여서 year1 평가와 조건이 어긋났습니다.

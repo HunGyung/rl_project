@@ -13,6 +13,8 @@
 
 학습 시작 조건 (--training-opening)
   year1 (기본) : 모든 회차를 학습 데이터의 원래 운영 피크(직전 해 이력)로 다시 시작한다. year1 평가와 같은 조건.
+                 학습 데이터가 여러 해(final 2012~2013)면 해마다 따로 끝나고 다시 시작한다 (2026-12-04): 연말 종료·정산,
+                 다음 해는 초기 SoC와 원래 운영의 직전 해 피크로 시작. 첫해(2012)의 직전 해는 develop과 같이 2012 자료로 대신.
   carry        : 2회차부터 직전 회차의 ESS 피크를 이어받는다. 2026-12-02까지의 B0 (outputs/1122 재현용).
 
 금액은 설치비를 뺀 값이 아니라 연간 운영 순절감이다. 보고의 기준은 마지막 모델(시드 평균과 범위)이다.
@@ -219,19 +221,23 @@ class StageInputs:
         o = self.options
         return bool(o["reserve_level"] is not None or o["reserve_rated"] or o["peak_lookahead"] or o["lp_mpc"])
 
-    def candidate_env(self, months, case_cfg, dates, opening=None):
+    def candidate_env(self, months, case_cfg, dates, opening=None, restart_each_year=False):
         """후보 옵션을 켠 RL 환경 (학습 · 평가 공통). 옵션이 없으면 기본 환경."""
         forecasts = [self.forecast_at[d] for d in dates]
         options = dict(reserve_level=self.options["reserve_level"], reserve_rated=self.options["reserve_rated"],
                        lookahead_forecasts=(None if self.lookahead_at is None
-                                            else [self.lookahead_at[d] for d in dates]))
+                                            else [self.lookahead_at[d] for d in dates]),
+                       restart_each_year=restart_each_year)
         if self.options["lp_mpc"]:
             return LPMPCAnnualESSEnv(months, case_cfg, self.maximum, forecasts, [self.horizon_at[d] for d in dates],
                                      opening, **options)
         return AnnualESSEnv(months, case_cfg, self.maximum, forecasts, opening, **options)
 
-    def train_env(self, case_cfg):
-        env = self.candidate_env(self.training, case_cfg, [d for d, _ in flat(self.training)])
+    def train_env(self, case_cfg, restart_each_year=False):
+        """restart_each_year=True (--training-opening year1): 학습 데이터가 여러 해(final 2012~2013)여도 해마다
+        설치 첫해처럼 다시 시작한다 (2026-12-04). 한 해(develop 2012)에서는 이전과 같다."""
+        env = self.candidate_env(self.training, case_cfg, [d for d, _ in flat(self.training)],
+                                 restart_each_year=restart_each_year)
         env.set_opening(env.as_previous_year(original_monthly_peaks(self.training, case_cfg)))
         return env
 
@@ -323,8 +329,9 @@ def main():
     parser.add_argument("--power-percent", type=int, choices=POWER_PERCENTAGES, help="Run only this output percentage")
     parser.add_argument("--duration-hours", type=int, choices=DURATIONS_HOURS, help="Run only this duration")
     parser.add_argument("--training-opening", choices=("year1", "carry"), default="year1",
-                        help="year1 (default since 2026-12-03): every training pass restarts from the original "
-                             "peaks; carry: later passes inherit the previous pass's ESS peaks (old B0, outputs/1122)")
+                        help="year1 (default since 2026-12-03): every training year restarts from the original "
+                             "peaks of the year before (final 2012-2013: two installation-year episodes per pass, "
+                             "2026-12-04); carry: later passes inherit the previous pass's ESS peaks (old B0, outputs/1122)")
     parser.add_argument("--soc-reserve-level", type=float,
                         help="K1: in ratchet months' metered hours block arbitrage discharge (actions 3, 4) at or "
                              "below this SoC and clamp it there; peak defense (action 5) may use the reserve")
@@ -389,7 +396,8 @@ def main():
                     episode_unit="calendar_month", terminal_boundary="end_of_training_data",
                     training_opening=args.training_opening, candidate=candidate,
                     training_opening_peak_history=(
-                        "every pass: training-data original peaks shifted before the data (same as year1)"
+                        "every training year: original peaks of the year before (first year: its own original "
+                        "peaks shifted one year), episode ends at every year end (same as year1)"
                         if args.training_opening == "year1" else
                         "pass 1: training-data original peaks shifted before the data; "
                         "later passes: previous pass's own peaks"),
@@ -422,7 +430,7 @@ def main():
         case_out = out / size
         case_out.mkdir()
         case_cfg = dict(cfg, power_fraction=power / 100, duration_hours=hours)
-        train_env = inputs.train_env(case_cfg)
+        train_env = inputs.train_env(case_cfg, restart_each_year=args.training_opening == "year1")
         evaluator = inputs.evaluator(case_cfg)
         case_settings = dict(metadata, config=case_cfg, power_kw=train_env.power, capacity_kwh=train_env.capacity,
                              degradation_krw_per_dc_kwh=train_env.degradation_per_dc_kwh,

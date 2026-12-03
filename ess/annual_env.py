@@ -7,6 +7,11 @@
                         계량 시간에 현재 예측이 청구 기준 피크를 넘으면 예비를 푼다.
   lookahead_forecasts   K3: 현재 포함 4시간 τ 예측 중 당월 계량 시간의 최대 초과량과 방전 부족량을 상태에 더한다 (50→52).
   blocked               진단 D5용: 이 시각들은 요청을 0으로 바꾼다 (하위 클래스의 강제 방전도 포함).
+
+학습 옵션 (2026-12-04):
+  restart_each_year=True  여러 해 학습 데이터(final 2012~2013)를 해마다 설치 첫해(year1)처럼 돌린다.
+                        연말에 종료(done)와 잔량 정산을 하고, reset()은 다음 해를 초기 SoC와 원래 운영의 직전 해 피크로
+                        다시 시작한다. 시작 이력은 develop과 같이 첫해 자료를 1년 앞으로 옮겨 쓴다. 한 해 데이터에서는 차이 없음.
 """
 from collections import defaultdict
 from itertools import accumulate
@@ -26,7 +31,7 @@ class AnnualESSEnv:
     n_actions = 6
 
     def __init__(self, months, cfg, train_max, forecasts, opening_history=None, ess_opening_history=None, *,
-                 lookahead_forecasts=None, reserve_level=None, reserve_rated=False):
+                 lookahead_forecasts=None, reserve_level=None, reserve_rated=False, restart_each_year=False):
         self.rows = tuple(row for month in sorted(months) for row in months[month])
         self.month_ends = tuple(accumulate(len(months[month]) for month in sorted(months)))
         if not self.rows or len(forecasts) != len(self.rows):
@@ -56,8 +61,10 @@ class AnnualESSEnv:
             self.obs_dim = type(self).obs_dim + 2
         self.blocked = frozenset()
         self.first_month = month_index(self.rows[0][0])
+        self.restart_each_year, self._year_restart = bool(restart_each_year), False
         # 이력을 '직전 해'로 옮길 때 달력 월(래칫 대상 월)이 맞도록 12개월 단위로 민다.
-        self.shift_months = 12 * math.ceil(len(self.month_ends) / 12)
+        # 해마다 다시 시작하면 첫해의 직전 해만 필요하므로 1년만 민다 (develop과 같은 시작 이력).
+        self.shift_months = 12 if self.restart_each_year else 12 * math.ceil(len(self.month_ends) / 12)
         self.set_opening(opening_history, ess_opening_history)
 
     def _metered_lookahead(self, future_forecasts):
@@ -119,6 +126,14 @@ class AnnualESSEnv:
         self.set_opening(self.as_previous_year(self.base_history), self.as_previous_year(self.ess_history))
 
     def reset(self):
+        if self._year_restart:
+            # 학습 데이터 안의 연말 뒤: 다음 해를 설치 첫해로 시작한다. ESS도 원래 운영의 직전 해 피크를 이어받고
+            # (ESS가 지난해 만든 피크는 버림), SoC는 초기값. 기록(history)은 이어서 쌓아 행 번호와 맞춘다.
+            self._year_restart = False
+            self.energy = self.capacity * self.cfg["initial_soc"]
+            self.ess_history = dict(self.base_history)
+            self._start_month()
+            return self.observation()
         self.i = 0
         self.energy = self.capacity * self.cfg["initial_soc"]
         self.base_history = dict(self.base_opening)
@@ -241,6 +256,8 @@ class AnnualESSEnv:
         clipped = abs(request - (charge - discharge))   # 진단용. 보상에는 실제 실행 결과만 반영한다
         self.i += 1
         done = self.i == len(self.rows)
+        if not done and self.restart_each_year and self.rows[self.i][0].year != date.year:
+            done = self._year_restart = True
         settlement = 0.0
         if done:
             missing = max(0, cfg["initial_soc"] * self.capacity - self.energy)

@@ -150,3 +150,72 @@ class AnnualRatchetTests(unittest.TestCase):
         self.assertEqual(env.base_opening, {previous_february: 50})
         env.reset()
         self.assertEqual(env.peak, max(env.floor, february["grid_kw"]))
+
+
+class YearRestartTests(unittest.TestCase):
+    """final 학습(2012~2013)도 연도마다 설치 첫해(year1)처럼 다시 시작한다 (2026-12-04, 결정 5를 final에 맞춤)."""
+
+    def setUp(self):
+        self.cfg = json.loads((Path(__file__).resolve().parents[1] / "config.json").read_text())
+        self.cfg["self_discharge_per_day"] = 0
+        self.dec = datetime(2012, 12, 31, 22)   # 월요일, 래칫 대상 달의 계량 시간
+        self.jan = datetime(2013, 1, 2, 22)     # 수요일 (1/1 공휴일 다음 날)
+        self.months = {(2012, 12): [(self.dec, 100.0)], (2013, 1): [(self.jan, 100.0)]}
+        from ess.tariff_engine import tariff
+        self.assertGreater(tariff(self.dec, self.cfg)[1], 0)
+        self.assertGreater(tariff(self.jan, self.cfg)[1], 0)
+
+    def env(self, **options):
+        return AnnualESSEnv(self.months, self.cfg, 120, [100.0, 100.0], **options)
+
+    def test_default_two_year_episode_carries_the_ess_peak_into_the_next_year(self):
+        env = self.env()
+        env.reset()
+        _, _, done, december = env.step(0)          # 충전 → ESS의 12월 피크가 원래 운영보다 높다
+        self.assertFalse(done)
+        self.assertGreater(december["grid_kw"], 100.0)
+        self.assertGreater(env.peak, env.base_peak)
+
+    def test_restart_ends_the_year_and_reopens_like_an_installation_year(self):
+        env = self.env(restart_each_year=True)
+        env.reset()
+        _, _, done, december = env.step(0)
+        self.assertTrue(done)
+        self.assertGreater(december["grid_kw"], 100.0)
+        env.reset()
+        self.assertEqual(env.i, 1)
+        self.assertAlmostEqual(env.energy, self.cfg["initial_soc"] * env.capacity)
+        # 1월은 ESS와 원래 운영 모두 원래 운영의 12월 피크(100 kW)로 시작한다.
+        self.assertEqual((env.base_peak, env.peak), (100.0, 100.0))
+        _, _, done, january = env.step(2)
+        self.assertTrue(done)
+        self.assertEqual(january["billing_peak_kw"], 100.0)
+        env.reset()
+        self.assertEqual(env.i, 0)
+
+    def test_restart_settles_the_missing_charge_at_each_year_end(self):
+        env = self.env(restart_each_year=True)
+        env.reset()
+        _, _, done, december = env.step(4)
+        self.assertTrue(done)
+        self.assertGreater(december["settlement_won"], 0.0)
+
+    def test_restart_shifts_the_opening_by_one_year(self):
+        months = {(y, m): [(datetime(y, m, 1, 22), 100.0)] for y in (2012, 2013) for m in range(1, 13)}
+        peaks = {month_index(datetime(y, m, 1)): 100.0 + m for (y, m) in months}
+        default = AnnualESSEnv(months, self.cfg, 120, [100.0] * 24)
+        yearly = AnnualESSEnv(months, self.cfg, 120, [100.0] * 24, restart_each_year=True)
+        self.assertEqual(min(default.as_previous_year(peaks)), month_index(datetime(2010, 1, 1)))
+        # 2012년은 develop과 같이 2012 원래 피크를 직전 해 대신으로 쓴다.
+        self.assertEqual(min(yearly.as_previous_year(peaks)), month_index(datetime(2011, 1, 1)))
+
+    def test_training_cuts_the_bootstrap_at_every_year_end(self):
+        env = self.env(restart_each_year=True)
+        with patch("ess.dqn.PrioritizedReplay") as replay_factory:
+            _, logs = train(env, self.cfg, episodes=4, seed=0, carry_peaks=False)
+        stored = [call.args[0] for call in replay_factory.return_value.append.call_args_list]
+        self.assertEqual([r[4] for r in stored], [True, True, True, True])
+        self.assertEqual([(r["training_pass"], r["year"], r["year_terminal"]) for r in logs],
+                         [(1, 2012, 1), (1, 2013, 1), (2, 2012, 1), (2, 2013, 1)])
+        with self.assertRaises(ValueError):
+            train(self.env(restart_each_year=True), self.cfg, episodes=2, seed=0, carry_peaks=True)
