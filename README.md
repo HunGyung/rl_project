@@ -143,6 +143,19 @@ python -m venv .venv
 - `settings.json`에 `candidate`(켠 옵션), `reserved_soc_floor`, `observation_size`, `action_count`가 기록됩니다.
 - 시간별 기록에는 K1·K2의 `discharge_floor_soc`, K4의 `lp_intervened` 열이 추가됩니다.
 
+**판정 도구 `judge_candidates.py`** (재학습 없음, 기준은 계획 문서 5절)
+
+```powershell
+.venv\Scripts\python judge_candidates.py measure --variant K1 outputs\1204_compare\K1\develop_A_s0 outputs\1204_compare\K1\develop_A_s1 --output outputs\1204_compare\metrics_K1.csv
+.venv\Scripts\python judge_candidates.py rules --output outputs\1204_compare\rules.csv
+.venv\Scripts\python judge_candidates.py judge --metrics outputs\1204_compare\metrics_B0-y1.csv outputs\1204_compare\metrics_K1.csv --rules outputs\1204_compare\rules.csv --output-dir outputs\1204_compare
+```
+
+- `measure`: 실행 폴더의 `settings.json`으로 후보 환경을 다시 만들어 마지막 모델의 year1 M1·M2, 본전 설치비율, D1·D2·D5·D6, 위반 수를 계산합니다. 다시 계산한 순절감이 실행 기록과 다르면 멈춥니다.
+- `rules`: 같은 구조 규칙 S3_r0.5(K1용), S3_rated(K2용), LP_margin(K4용)과 마진 규칙을 계산합니다.
+- `judge`: B0-y1 대비 통과 기준 1~5를 칸마다(`judge_cells.csv`), 후보마다(`judge_summary.csv`) 판정합니다.
+- `run.py`의 입력 준비(데이터·예측·분위수 기준·후보 환경)는 `StageInputs`로 묶어 두 스크립트가 같이 씁니다.
+
 ## 3. 재현 확인
 
 코드나 PC가 바뀌면 먼저 한 칸을 다시 돌려 `outputs/1122`와 비교합니다. 이전 B0와 같은 학습 조건이 되도록 `--training-opening carry`를 붙입니다.

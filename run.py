@@ -88,7 +88,17 @@ def run_policy(env, policy, model=None, limits=None):
     """env.reset()부터 연말까지 한 정책으로 운전한다. 결정은 모두 시간 시작 시점 정보로 한다.
 
     rule_margin(마진 규칙)은 POLICIES에 넣지 않아 run.py의 결과 파일은 바뀌지 않는다.
-    reference_lines.py가 학습 없이 따로 계산한다."""
+    reference_lines.py가 학습 없이 따로 계산한다.
+    policy가 함수이면 env → (행동, 방어 목표 kW 또는 None)으로 쓴다 (judge_candidates.py의 같은 구조 규칙)."""
+    if callable(policy):
+        state, done = env.reset(), False
+        while not done:
+            mask = env.action_mask()
+            action, target = policy(env)
+            if not mask[action]:
+                action, target = (2 if mask[2] else int(np.flatnonzero(mask)[0])), None
+            state, _, done, _ = env.step(action, peak_target_kw=target)
+        return env
     margin = margin_flags(env) if policy == "rule_margin" else None
     state, done = env.reset(), False
     while not done:
@@ -130,8 +140,10 @@ class Evaluator:
                        else rl_env_factory(target_months, dates, self.prior_peaks))
         self.limits = [limit_at[d] for d in dates]
 
-    def run(self, scenario, policy, model=None):
-        env = self.rl_env if policy == "rl" else self.target_env
+    def run(self, scenario, policy, model=None, env=None):
+        """env를 주지 않으면 RL은 후보 환경, 규칙은 기본 환경에서 운전한다."""
+        if env is None:
+            env = self.rl_env if policy == "rl" else self.target_env
         if scenario == "year1":
             env.set_opening(self.prior_peaks)
         elif scenario == "steady":
@@ -164,6 +176,74 @@ class Evaluator:
                             billing_peak_kw=row["base_billing_peak_kw"])
                 summaries.append(base)
         return summaries, traces
+
+
+class StageInputs:
+    """한 단계 · 한 공장의 입력: 데이터, 예측, 분위수 규칙 기준, 후보 환경. run.py와 judge_candidates.py가 같이 쓴다."""
+
+    def __init__(self, stage_name, cfg, data, options=None, target_load_multiplier=1.0):
+        stage = STAGES[stage_name]
+        self.cfg = cfg
+        self.options = {**dict(reserve_level=None, reserve_rated=False, peak_lookahead=False, lp_mpc=False),
+                        **(options or {})}
+        self.train_years, self.evaluate_year = stage["train_years"], stage["evaluate_year"]
+        self.prior_year = self.evaluate_year - 1
+        years = tuple(range(min(self.train_years), self.evaluate_year + 1))   # 평가 연도 이후 데이터는 읽지 않는다
+        all_months = load_months(data, years)
+        if target_load_multiplier != 1.0:
+            # 진단 D6: 평가 연도 부하만 바꾸고 예측 · 규칙 기준을 다시 만든다 (예측기는 학습 연도로만 적합).
+            all_months = {k: ([(d, x * target_load_multiplier) for d, x in v] if k[0] == self.evaluate_year else v)
+                          for k, v in all_months.items()}
+        by_year = lambda year: {k: v for k, v in all_months.items() if k[0] == year}
+        self.training = {k: v for k, v in all_months.items() if k[0] in self.train_years}
+        self.maximum = max(x for _, x in flat(by_year(SIZE_BASE_YEAR)))
+        horizon = PEAK_LOOKAHEAD_HOURS if self.options["peak_lookahead"] else 1
+        self.forecaster = QuantileForecaster(self.training, cfg, tau=cfg["forecaster_tau"], horizon_hours=horizon)
+        # 모든 시간의 예측 · 분위수 규칙 기준을 이어진 시간축에서 한 번에 만든다 (각 값은 그 시각 이전 정보만 사용).
+        all_rows = flat(all_months)
+        self.forecast_at = {date: value for (date, _), value in
+                            zip(all_rows, forecasts_for_year(all_months, self.forecaster))}
+        self.lookahead_at = self.horizon_at = None
+        if self.options["peak_lookahead"]:
+            self.lookahead_at = {date: [self.forecaster.predict(all_rows, i, offset) for offset in range(1, horizon)]
+                                 for i, (date, _) in enumerate(all_rows)}
+        if self.options["lp_mpc"]:
+            self.horizon_at = dict(zip((date for date, _ in all_rows),
+                                       build_horizon_forecasts(all_rows, self.forecaster, flat(self.training), cfg,
+                                                               cfg["forecaster_tau"])))
+        self.limit_at = dict(zip((date for date, _ in all_rows), percentile_thresholds(all_rows, **PERCENTILE_RULE)))
+        self.target_months, self.prior_months = by_year(self.evaluate_year), by_year(self.prior_year)
+
+    @property
+    def candidate_on(self):
+        o = self.options
+        return bool(o["reserve_level"] is not None or o["reserve_rated"] or o["peak_lookahead"] or o["lp_mpc"])
+
+    def candidate_env(self, months, case_cfg, dates, opening=None):
+        """후보 옵션을 켠 RL 환경 (학습 · 평가 공통). 옵션이 없으면 기본 환경."""
+        forecasts = [self.forecast_at[d] for d in dates]
+        options = dict(reserve_level=self.options["reserve_level"], reserve_rated=self.options["reserve_rated"],
+                       lookahead_forecasts=(None if self.lookahead_at is None
+                                            else [self.lookahead_at[d] for d in dates]))
+        if self.options["lp_mpc"]:
+            return LPMPCAnnualESSEnv(months, case_cfg, self.maximum, forecasts, [self.horizon_at[d] for d in dates],
+                                     opening, **options)
+        return AnnualESSEnv(months, case_cfg, self.maximum, forecasts, opening, **options)
+
+    def train_env(self, case_cfg):
+        env = self.candidate_env(self.training, case_cfg, [d for d, _ in flat(self.training)])
+        env.set_opening(env.as_previous_year(original_monthly_peaks(self.training, case_cfg)))
+        return env
+
+    def evaluator(self, case_cfg):
+        factory = ((lambda months, dates, prior: self.candidate_env(months, case_cfg, dates, prior))
+                   if self.candidate_on else None)
+        return Evaluator(case_cfg, self.maximum, self.target_months, self.prior_months, self.forecast_at,
+                         self.limit_at, rl_env_factory=factory)
+
+
+def prepare_stage(stage_name, cfg, data, options=None, target_load_multiplier=1.0):
+    return StageInputs(stage_name, cfg, data, options, target_load_multiplier)
 
 
 def annual_rows(summaries):
@@ -286,45 +366,17 @@ def main():
     candidate = dict(soc_reserve_level=args.soc_reserve_level, soc_reserve_rated=args.soc_reserve_rated,
                      peak_lookahead_hours=PEAK_LOOKAHEAD_HOURS if args.peak_lookahead else 0,
                      lp_mpc=args.lp_mpc, loss=args.loss)
-    candidate_env_on = bool(args.soc_reserve_level is not None or args.soc_reserve_rated or args.peak_lookahead
-                            or args.lp_mpc)
     data = args.data or ROOT / "data" / f"factory_{args.factory}_hourly_kwh_v3.csv"
     if not data.is_file():
         parser.error(f"Data file missing: {data}. See README.md.")
     data_hash = hashlib.sha256(data.read_bytes()).hexdigest()
 
-    train_years, evaluate_year = stage["train_years"], stage["evaluate_year"]
-    years = tuple(range(min(train_years), evaluate_year + 1))      # 평가 연도 이후 데이터는 읽지 않는다
-    all_months = load_months(data, years)
-    by_year = lambda year: {k: v for k, v in all_months.items() if k[0] == year}
-    training = {k: v for k, v in all_months.items() if k[0] in train_years}
-    maximum = max(x for _, x in flat(by_year(SIZE_BASE_YEAR)))
-    horizon = PEAK_LOOKAHEAD_HOURS if args.peak_lookahead else 1
-    forecaster = QuantileForecaster(training, cfg, tau=cfg["forecaster_tau"], horizon_hours=horizon)
-    # 모든 시간의 예측 · 분위수 규칙 기준을 이어진 시간축에서 한 번에 만든다 (각 값은 그 시각 이전 정보만 사용).
-    all_rows = flat(all_months)
-    forecast_at = {date: value for (date, _), value in zip(all_rows, forecasts_for_year(all_months, forecaster))}
-    lookahead_at = horizon_at = None
-    if args.peak_lookahead:
-        lookahead_at = {date: [forecaster.predict(all_rows, i, offset) for offset in range(1, horizon)]
-                        for i, (date, _) in enumerate(all_rows)}
-    if args.lp_mpc:
-        horizon_at = dict(zip((date for date, _ in all_rows),
-                              build_horizon_forecasts(all_rows, forecaster, flat(training), cfg, cfg["forecaster_tau"])))
-
-    def candidate_env(months, case_cfg, dates, opening=None):
-        """후보 옵션을 켠 RL 환경 (학습 · 평가 공통)."""
-        forecasts = [forecast_at[d] for d in dates]
-        options = dict(reserve_level=args.soc_reserve_level, reserve_rated=args.soc_reserve_rated,
-                       lookahead_forecasts=None if lookahead_at is None else [lookahead_at[d] for d in dates])
-        if args.lp_mpc:
-            return LPMPCAnnualESSEnv(months, case_cfg, maximum, forecasts, [horizon_at[d] for d in dates], opening,
-                                     **options)
-        return AnnualESSEnv(months, case_cfg, maximum, forecasts, opening, **options)
-    limit_at = dict(zip((date for date, _ in all_rows), percentile_thresholds(all_rows, **PERCENTILE_RULE)))
-
-    prior_year = evaluate_year - 1
-    target_months, prior_months = by_year(evaluate_year), by_year(prior_year)
+    options = dict(reserve_level=args.soc_reserve_level, reserve_rated=args.soc_reserve_rated,
+                   peak_lookahead=args.peak_lookahead, lp_mpc=args.lp_mpc)
+    inputs = prepare_stage(args.stage, cfg, data, options)
+    train_years, evaluate_year, prior_year = inputs.train_years, inputs.evaluate_year, inputs.prior_year
+    training, maximum, forecaster = inputs.training, inputs.maximum, inputs.forecaster
+    target_months, prior_months = inputs.target_months, inputs.prior_months
 
     grid = list(product((args.power_percent,) if args.power_percent is not None else POWER_PERCENTAGES,
                         (args.duration_hours,) if args.duration_hours is not None else DURATIONS_HOURS))
@@ -370,12 +422,8 @@ def main():
         case_out = out / size
         case_out.mkdir()
         case_cfg = dict(cfg, power_fraction=power / 100, duration_hours=hours)
-        train_env = candidate_env(training, case_cfg, [d for d, _ in flat(training)])
-        train_env.set_opening(train_env.as_previous_year(original_monthly_peaks(training, case_cfg)))
-        factory = ((lambda months, dates, prior, c=case_cfg: candidate_env(months, c, dates, prior))
-                   if candidate_env_on else None)
-        evaluator = Evaluator(case_cfg, maximum, target_months, prior_months, forecast_at, limit_at,
-                              rl_env_factory=factory)
+        train_env = inputs.train_env(case_cfg)
+        evaluator = inputs.evaluator(case_cfg)
         case_settings = dict(metadata, config=case_cfg, power_kw=train_env.power, capacity_kwh=train_env.capacity,
                              degradation_krw_per_dc_kwh=train_env.degradation_per_dc_kwh,
                              reserved_soc_floor=train_env.reserved_soc_floor(),
