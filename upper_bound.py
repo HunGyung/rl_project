@@ -155,12 +155,14 @@ def solve_cell(job):
     maximum = max(load for _, load in flat(by_year(SIZE_BASE_YEAR)))
     solved = {scenario: solve_upper_bound(by_year(year), by_year(year - 1), cfg, maximum, scenario) for scenario in SCENARIOS}
     steady, first = solved["steady"], solved["year1"]
-    dc = steady["discharge_kwh"] / np.sqrt(cfg["round_trip_efficiency"])
-    economics = eco.economics(eco.size_from_run(steady["power_kw"], steady["capacity_kwh"]), steady["bill_saving_won"], dc,
-                              first_year_bill_saving_krw=first["bill_saving_won"], cycle_life=life,
-                              calendar_life=cfg["calendar_life_years"])
+    size = eco.size_from_run(steady["power_kw"], steady["capacity_kwh"])
+    # 주 값: 15년 모두 year1 절감 (2026-12-03~). mixed: 1년차 year1 + 2~15년차 steady (참고)
+    economics, mixed = (eco.economics_by_basis(size, first, steady, cfg["round_trip_efficiency"], basis,
+                                               cycle_life=life, calendar_life=cfg["calendar_life_years"])
+                        for basis in ("year1", "mixed"))
     return [dict(factory=factory, stage=stage, evaluate_year=year, cycle_life=life, condition=f"p{power:02d}_h{hours}",
                  scenario=scenario, breakeven_ratio=economics["breakeven_ratio"],
+                 breakeven_ratio_mixed=mixed["breakeven_ratio"],
                  **{key: value for key, value in row.items() if key not in ("power_kw", "capacity_kwh")})
             for scenario, row in solved.items()]
 

@@ -160,3 +160,21 @@ def economics(size: Size, annual_bill_saving_krw: float, annual_discharge_dc_kwh
                 simple_payback_yr=cap / (annual_bill_saving_krw - fom) if annual_bill_saving_krw > fom else math.inf,
                 payback_yr=payback(cap, flows), battery_life_yr=life, replacement_years=repl_years,
                 residual_value_krw=residual, residual_life_share=residual_share)
+
+
+ECONOMICS_BASES = ("year1", "mixed")
+
+
+def economics_by_basis(size: Size, year1: dict, steady: dict, round_trip_efficiency: float, basis: str = "year1",
+                       **kwargs) -> dict:
+    """시나리오 결과(bill_saving_won, discharge_kwh를 가진 dict)로 15년 경제성을 계산한다.
+
+    basis="year1" (주 값, 2026-12-03~): 15년 모두 설치 첫해(year1)의 요금 절감과 방전량을 쓴다. 보수적 하한.
+    basis="mixed" (참고): 1년차 year1, 2~15년차 steady(평가 연도 반복 가정)의 요금 절감, 방전량은 steady. 낙관적.
+    방전량은 계통으로 나간 AC kWh이므로 √왕복효율로 나눠 배터리 DC로 바꾼다."""
+    if basis not in ECONOMICS_BASES:
+        raise ValueError(f"Unknown economics basis: {basis}")
+    later = year1 if basis == "year1" else steady
+    dc = float(later["discharge_kwh"]) / math.sqrt(round_trip_efficiency)
+    return economics(size, float(later["bill_saving_won"]), dc,
+                     first_year_bill_saving_krw=float(year1["bill_saving_won"]), **kwargs)

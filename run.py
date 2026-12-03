@@ -4,11 +4,16 @@
   --stage develop (기본) : 2012 학습 → 2013 검증. 에피소드 수 · 설정 · 격자 칸 비교를 여기서 확정한다.
   --stage final          : 2012+2013 학습 → 2014 평가 1회. develop에서 정한 설정 그대로, 마지막 모델을 평가한다.
 
-평가 연도는 두 상황으로 계산한다.
+평가 연도는 두 상황으로 계산한다. 2026-12-03부터 주 지표는 year1이고 steady는 보조 분석이다.
   year1  : 그해 ESS를 설치. 원래 운영과 ESS 모두 직전 해 원래 운영의 피크 이력으로 시작한다.
   steady : 2년차 이후(정상상태). 설치 후 평가 연도의 부하가 되풀이된다고 보고 3년차를 평가한다.
            1회차는 year1과 같고, 2·3회차는 ESS가 직전 회차에 평가 연도에서 만든 자기 피크로 시작한다.
            원래 운영도 평가 연도의 원래 피크를 이어받는다. 학습 연도에서 ESS가 낮춘 피크는 쓰지 않는다.
+           평가 연도 부하가 반복된다는 가정이라, 3회차 상태에 그해 뒤쪽 달의 피크가 미리 들어간다(낙관적).
+
+학습 시작 조건 (--training-opening)
+  year1 (기본) : 모든 회차를 학습 데이터의 원래 운영 피크(직전 해 이력)로 다시 시작한다. year1 평가와 같은 조건.
+  carry        : 2회차부터 직전 회차의 ESS 피크를 이어받는다. 2026-12-02까지의 B0 (outputs/1122 재현용).
 
 금액은 설치비를 뺀 값이 아니라 연간 운영 순절감이다. 보고의 기준은 마지막 모델(시드 평균과 범위)이다.
 """
@@ -222,6 +227,9 @@ def main():
     parser.add_argument("--eval-every", type=int, default=12, help="develop: validate every N monthly episodes and at the end")
     parser.add_argument("--power-percent", type=int, choices=POWER_PERCENTAGES, help="Run only this output percentage")
     parser.add_argument("--duration-hours", type=int, choices=DURATIONS_HOURS, help="Run only this duration")
+    parser.add_argument("--training-opening", choices=("year1", "carry"), default="year1",
+                        help="year1 (default since 2026-12-03): every training pass restarts from the original "
+                             "peaks; carry: later passes inherit the previous pass's ESS peaks (old B0, outputs/1122)")
     parser.add_argument("--cycle-life", type=float,
                         help="Cycle life (default config.json 5250 = PNNL 4,200 full-depth cycles / 0.8; "
                              "the only scenario used since 2026-11-24)")
@@ -270,8 +278,13 @@ def main():
                     eval_every=args.eval_every if args.stage == "develop" else None,
                     train_years=list(train_years), evaluate_year=evaluate_year, size_base_year=SIZE_BASE_YEAR,
                     episode_unit="calendar_month", terminal_boundary="end_of_training_data",
-                    training_opening_peak_history="pass 1: training-data original peaks shifted before the data; "
-                                                  "later passes: previous pass's own peaks",
+                    training_opening=args.training_opening,
+                    training_opening_peak_history=(
+                        "every pass: training-data original peaks shifted before the data (same as year1)"
+                        if args.training_opening == "year1" else
+                        "pass 1: training-data original peaks shifted before the data; "
+                        "later passes: previous pass's own peaks"),
+                    primary_scenario="year1",
                     scenarios=dict(year1=f"ESS installed in {evaluate_year}; every policy opens with {prior_year} original peaks",
                                    steady=f"third year after installation with {evaluate_year} load repeated: pass 1 equals "
                                           f"year1, later passes open with the ESS peaks of the previous {evaluate_year} "
@@ -337,7 +350,8 @@ def run_case(out, train_env, evaluator, cfg, args, label):
     extra = {}
     if args.stage == "develop":
         checkpoint = BestCheckpoint(evaluator, out, args.eval_every, args.episodes)
-        model, logs = train(train_env, cfg, args.episodes, args.seed, checkpoint)
+        model, logs = train(train_env, cfg, args.episodes, args.seed, checkpoint,
+                            carry_peaks=args.training_opening == "carry")
         torch.save(model.state_dict(), out / "last_model.pt")
         last_summaries, _ = evaluator.evaluate(model, policies=("rl",), collect_traces=False)
         write_csv(out / "last_validation_monthly.csv", last_summaries)
@@ -348,7 +362,8 @@ def run_case(out, train_env, evaluator, cfg, args, label):
         model = DuelingQ(train_env.obs_dim, train_env.n_actions)
         model.load_state_dict(torch.load(out / "best_model.pt", map_location="cpu", weights_only=True))
     else:
-        model, logs = train(train_env, cfg, args.episodes, args.seed, TrainingLog(out, 12))
+        model, logs = train(train_env, cfg, args.episodes, args.seed, TrainingLog(out, 12),
+                            carry_peaks=args.training_opening == "carry")
         torch.save(model.state_dict(), out / "final_model.pt")
     model.eval()
     summaries, traces = evaluator.evaluate(model)

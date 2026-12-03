@@ -100,9 +100,20 @@ class EconomicsTests(unittest.TestCase):
                 w.writerow(dict(scenario="year1", policy="rl", bill_saving_won=1e7, net_saving_won=0.9e7, discharge_kwh=5000))
                 w.writerow(dict(scenario="steady", policy="rl", bill_saving_won=2e7, net_saving_won=1.9e7, discharge_kwh=6000))
             rows = case_rows(case)
-            expected = eco.economics(eco.Size(378.0, 756.0), 2e7, 6000 / math.sqrt(0.83), first_year_bill_saving_krw=1e7)
+            # 주 값: 15년 모두 year1 절감 · 방전량 (2026-12-03~)
+            expected = eco.economics(eco.Size(378.0, 756.0), 1e7, 5000 / math.sqrt(0.83), first_year_bill_saving_krw=1e7)
             self.assertAlmostEqual(rows[0]["breakeven_ratio"], round(expected["breakeven_ratio"], 4))
+            # 참고: 1년차 year1, 2~15년차 steady
+            mixed = eco.economics(eco.Size(378.0, 756.0), 2e7, 6000 / math.sqrt(0.83), first_year_bill_saving_krw=1e7)
+            self.assertAlmostEqual(rows[0]["mixed_breakeven_ratio"], round(mixed["breakeven_ratio"], 4))
+            self.assertLess(rows[0]["breakeven_ratio"], rows[0]["mixed_breakeven_ratio"])
             self.assertEqual((rows[0]["year1_bill_saving_won"], rows[0]["bill_saving_won"]), (10_000_000, 20_000_000))
+            self.assertEqual(rows[0]["year1_net_saving_won"], 9_000_000)
+
+    def test_economics_by_basis_rejects_unknown_basis(self):
+        result = dict(bill_saving_won=1e6, discharge_kwh=100.0)
+        with self.assertRaises(ValueError):
+            eco.economics_by_basis(eco.Size(100.0, 200.0), result, result, 0.83, "steady")
 
     def test_case_rows_use_bill_saving_and_nominal_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -26,7 +26,9 @@ def greedy(model, state, mask):
         return int(q.masked_fill(~torch.from_numpy(mask), -torch.inf).argmax().item())
 
 
-def train(env, cfg, episodes, seed, on_episode=None):
+def train(env, cfg, episodes, seed, on_episode=None, carry_peaks=True):
+    """carry_peaks=True : 2회차부터 직전 회차의 피크 기록을 직전 해 이력으로 이어받는다 (2026-12-02까지의 B0).
+    carry_peaks=False: 모든 회차를 env의 시작 이력(set_opening)으로 다시 시작한다 (설치 첫해 year1과 같은 조건)."""
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -47,7 +49,7 @@ def train(env, cfg, episodes, seed, on_episode=None):
     done = True
     for episode in range(episodes):
         if done:
-            if episode:
+            if episode and carry_peaks:
                 # 연말까지 돈 뒤 다시 시작할 때는 지난 회차의 피크 기록을 직전 해 이력으로 이어받는다.
                 env.roll_over()
             state = env.reset()

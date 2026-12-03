@@ -101,6 +101,16 @@ class AnnualRatchetTests(unittest.TestCase):
         self.assertEqual(set(env.ess_opening), {month_index(datetime(2011, 2, 1))})
         self.assertFalse(np.array_equal(stored[0][0], stored[2][0]))
 
+    def test_year1_training_restarts_every_pass_from_the_opening_history(self):
+        env = self.env()
+        opening = (dict(env.base_opening), dict(env.ess_opening))
+        with patch("ess.dqn.PrioritizedReplay") as replay_factory:
+            train(env, self.cfg, episodes=3, seed=0, carry_peaks=False)
+        stored = [call.args[0] for call in replay_factory.return_value.append.call_args_list]
+        # 2회차도 1회차와 같은 시작 이력이므로 첫 상태가 같다.
+        self.assertEqual((env.base_opening, env.ess_opening), opening)
+        np.testing.assert_array_equal(stored[0][0], stored[2][0])
+
     def test_separate_ess_opening_history(self):
         december = month_index(datetime(2011, 12, 1))
         env = AnnualESSEnv(self.months, self.cfg, 120, [100, 50], {december: 150}, {december: 120})

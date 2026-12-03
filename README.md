@@ -59,9 +59,16 @@ python -m venv .venv
 
 ## 2. 실행 순서
 
+> **2026-12-03 변경 (브랜치 `year1-primary`):** 주 지표를 설치 첫해(`year1`)로 바꿨습니다.
+> - 학습: `run.py`의 기본값이 `--training-opening year1`입니다. 모든 학습 회차를 원래 운영 피크(직전 해 이력)로 다시 시작합니다. 이전 B0(`outputs/1122`)는 `--training-opening carry`로 재현합니다.
+> - 경제성: `breakeven_ratio`·`npv_won`·`pass_line` 등 주 값은 15년 모두 year1 절감으로 계산합니다(보수적 하한). 이전 식(1년차 year1 + 2~15년차 steady)은 `mixed_*`, `*_mixed` 열로 함께 남깁니다.
+> - 기준선: `peak_share_of_upper`, `margin_share_of_arbitrage`는 year1 순절감 기준이고, steady 값은 `*_steady` 열입니다.
+> - 이유: steady는 평가 연도 부하가 반복된다고 가정해 3회차 상태에 그해 뒤쪽 달의 피크가 미리 들어갑니다. 또 이전 학습은 20회차 중 19회차가 steady와 같은 상태여서 year1 평가와 조건이 어긋났습니다.
+> - `outputs/1122`의 저장된 `grid_economics.csv`, `reference_lines.csv`는 이전 식으로 계산한 값입니다. 다시 돌리면 새 열 구성으로 바뀝니다.
+
 | 순서 | 단계 | 명령 | 결과 |
 |:---:|---|---|---|
-| 0 | 테스트 | `python -m unittest discover -s tests -t .` | 44개 통과 |
+| 0 | 테스트 | `python -m unittest discover -s tests -t .` | 46개 통과 |
 | 1 | 기준 재현 확인 | 아래 "재현 확인" | `outputs/1122`와 같은 값 |
 | 2 | 개발 실험 (2012 → 2013) | `run.py --stage develop` | `grid_summary.csv`, 칸별 학습·검증 결과 |
 | 3 | 경제성 | `add_economics.py <실행 폴더>` | `grid_economics.csv` |
@@ -81,7 +88,8 @@ python -m venv .venv
 
 - `--power-percent 5`처럼 출력을, `--duration-hours 1`처럼 방전 시간을 정하면 그 칸만 실행합니다. 둘 다 생략하면 9칸을 모두 실행합니다.
 - 출력 폴더가 이미 있으면 실행이 멈춥니다. 실험마다 새 폴더 이름을 씁니다.
-- 11-22 실험은 6~7개를 동시에 돌려 칸당 약 4분 걸렸습니다.
+- 11-22 실험은 6~7개를 동시에 돌려 칸당 약 4분 걸렸습니다. 12-03 측정: 한 칸만 돌리면 약 160초입니다.
+- 12-03부터 year1 학습 결과는 `outputs\1203_b0_y1\develop_<공장>_s<시드>`처럼 폴더 이름에 표시합니다. 각 실행의 `settings.json`에는 `training_opening`이 기록됩니다.
 
 **요약과 상한**
 
@@ -98,6 +106,7 @@ python -m venv .venv
 
 - 칸마다 마진 규칙의 순절감·본전 설치비율, 차익 상한(기본요금을 0으로 둔 LP), 완전정보 상한, **본전 합격선**, RL 시드 중앙값의 **달성률**을 한 줄로 만듭니다.
 - 합격선과 달성률은 마진 규칙의 본전 설치비율을 0, 완전정보 상한을 1로 놓은 위치입니다. 합격선이 1보다 크면 완전정보로 운영해도 본전이 안 되는 칸입니다.
+- 주 값은 year1 경제성 기준입니다. 이전 기준 값은 `pass_line_mixed`, `*_breakeven_mixed`입니다.
 - `--runs`의 실행 폴더에는 `add_economics.py`를 먼저 돌려 둡니다. 새 RL 후보를 비교할 때는 그 후보의 실행 폴더를 `--runs`로 지정합니다.
 
 **최종 평가 (설정과 칸을 고정한 뒤 한 번만)**
@@ -114,10 +123,10 @@ python -m venv .venv
 
 ## 3. 재현 확인
 
-코드나 PC가 바뀌면 먼저 한 칸을 다시 돌려 `outputs/1122`와 비교합니다.
+코드나 PC가 바뀌면 먼저 한 칸을 다시 돌려 `outputs/1122`와 비교합니다. 이전 B0와 같은 학습 조건이 되도록 `--training-opening carry`를 붙입니다.
 
 ```powershell
-.venv\Scripts\python run.py --stage develop --factory A --seed 0 --power-percent 5 --duration-hours 1 --output outputs\check\develop_A_s0
+.venv\Scripts\python run.py --stage develop --factory A --seed 0 --power-percent 5 --duration-hours 1 --training-opening carry --output outputs\check\develop_A_s0
 ```
 
 `outputs\check\develop_A_s0\grid_summary.csv`의 `rl_last_net_won`(steady 1,408,552원, year1 1,412,470원)이 `outputs\1122\develop_A_s0_c5250\grid_summary.csv`의 `p05_h1` 행과 같으면 됩니다.
@@ -133,16 +142,24 @@ python -m venv .venv
 | 경제성 재현 | A 시드 0, C 시드 2에 `add_economics.py` | `grid_economics.csv` 같음 |
 | 요약 재현 | `summarize_results.py outputs\1122` | 5,250회 27행이 저장본과 같음 |
 
+**2026-12-03 점검 결과** (브랜치 `year1-primary`)
+
+| 항목 | 방법 | 결과 |
+|---|---|---|
+| 단위 테스트 | `unittest discover` | 46개 통과 (year1 학습, 경제성 기준 테스트 추가) |
+| 이전 B0 재현 | A 시드 0 5%·1시간, `--training-opening carry` | `last_model.pt`가 `outputs/1122`와 **바이트 단위로 같음** |
+| 기준선 이전 값 | C 5%·1시간 `reference_lines.py` | `*_mixed`, `*_steady` 열이 `outputs/1122/reference_lines.csv`와 같음 |
+
 최종 단계(`--stage final`)는 2014 결과를 보지 않기 위해 실제 데이터로 돌리지 않았습니다. 합성 데이터 테스트(`tests/test_run.py`)로 경로만 확인합니다.
 
 ## 4. 결과 파일
 
-모든 결과 표에 `scenario`(`year1`: 설치 첫해, `steady`: 3년 차) 열이 있습니다. develop은 `validation_*`, final은 `test_*` 파일을 씁니다.
+모든 결과 표에 `scenario`(`year1`: 설치 첫해 = **주 지표**, `steady`: 3년 차 = 보조 분석) 열이 있습니다. develop은 `validation_*`, final은 `test_*` 파일을 씁니다.
 
 | 파일 | 내용 |
 |---|---|
 | `<실행>/grid_summary.csv` | 칸 × 상황별 RL 마지막 모델(`rl_last_net_won`), 원래 운영·규칙의 연간 운영 순절감. develop은 참고용 `rl_best_net_won` 포함 |
-| `<실행>/grid_economics.csv` | 정책·칸별 설치비, O&M, NPV, 본전 설치비율, 회수기간 |
+| `<실행>/grid_economics.csv` | 정책·칸별 설치비, O&M, NPV, 본전 설치비율, 회수기간 (주 값 year1 기준, `mixed_*`는 이전 식) |
 | `results_summary.csv` | 여러 시드를 모은 표. RL 마지막 모델의 평균·최소·최대, 본전 설치비율, 유망 칸 |
 | `upper_bound.csv` | 완전정보 LP의 요금 분해, 순절감, 본전 설치비율. 달성할 수 없는 참고선 |
 | `reference_lines.csv` | 칸별 마진 규칙, 차익 상한, 완전정보 상한, 피크 몫, 본전 합격선, RL 달성률 |
