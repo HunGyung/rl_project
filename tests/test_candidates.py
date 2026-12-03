@@ -89,6 +89,15 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.env(self.jan, reserve_level=0.5, reserve_rated=True)
 
+    def test_reserve_options_give_a_mask_after_the_last_hour(self):
+        # 2012-12 본 실행에서 학습 마지막 시간 뒤 다음 마스크를 구하다 rows[i] 범위를 벗어났다 (스모크 2회는 연말에 닿지 않음).
+        for options in (dict(reserve_level=0.5), dict(reserve_rated=True)):
+            env = self.env(self.jan, **options)
+            env.reset()
+            _, _, done, _ = env.step(2)
+            self.assertTrue(done)
+            self.assertTrue(env.action_mask()[2])
+
     def test_blocked_hour_requests_nothing(self):
         env = self.env(self.jan)
         env.blocked = frozenset({self.jan})

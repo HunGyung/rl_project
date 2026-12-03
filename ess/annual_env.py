@@ -145,7 +145,9 @@ class AnnualESSEnv:
             mask[:2] = False
         if soc <= self.cfg["soc_min"] + 1e-9:
             mask[3:] = False
-        elif self._level_reserve_active() and soc <= self.reserve_level + 1e-9:
+        if self.i >= len(self.rows):
+            return mask              # 연말 종료 뒤: 학습의 다음 마스크 기록용 (다음 시간이 없어 예비량 규칙은 보지 않는다)
+        if soc > self.cfg["soc_min"] + 1e-9 and self._level_reserve_active() and soc <= self.reserve_level + 1e-9:
             mask[3:5] = False
         if self._rated_reserve_kwh() > 0:
             available = energy_after_self_discharge(self.energy, self.capacity, self.cfg)
