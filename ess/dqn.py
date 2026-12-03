@@ -28,7 +28,12 @@ def greedy(model, state, mask):
 
 def train(env, cfg, episodes, seed, on_episode=None, carry_peaks=True):
     """carry_peaks=True : 2회차부터 직전 회차의 피크 기록을 직전 해 이력으로 이어받는다 (2026-12-02까지의 B0).
-    carry_peaks=False: 모든 회차를 env의 시작 이력(set_opening)으로 다시 시작한다 (설치 첫해 year1과 같은 조건)."""
+    carry_peaks=False: 모든 회차를 env의 시작 이력(set_opening)으로 다시 시작한다 (설치 첫해 year1과 같은 조건).
+    cfg["loss"]: "huber"(기본, smooth L1) 또는 "mse" (후보 K5, 2026-12-03)."""
+    loss_name = cfg.get("loss", "huber")
+    if loss_name not in ("huber", "mse"):
+        raise ValueError(f"Unknown loss: {loss_name}")
+    loss_fn = nn.functional.mse_loss if loss_name == "mse" else nn.functional.smooth_l1_loss
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -91,7 +96,7 @@ def train(env, cfg, episodes, seed, on_episode=None, carry_peaks=True):
                     next_q = target(ns).gather(1, next_action).squeeze(1)
                     expected = r + cfg["gamma"] * not_done * next_q
                 td_error = (expected - prediction).detach().numpy()
-                per_item = nn.functional.smooth_l1_loss(prediction, expected, reduction="none")
+                per_item = loss_fn(prediction, expected, reduction="none")
                 loss = (torch.from_numpy(weights) * per_item).mean()
                 optimizer.zero_grad()
                 loss.backward()

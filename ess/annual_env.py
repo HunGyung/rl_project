@@ -1,4 +1,13 @@
-"""연간 ESS 에피소드. 시간 시작에 결정하고, 월마다 래칫 기본요금을 정산한다."""
+"""연간 ESS 에피소드. 시간 시작에 결정하고, 월마다 래칫 기본요금을 정산한다.
+
+후보 실험 옵션 (2026-12-03, 기본은 모두 꺼짐. 끄면 이전과 같은 계산):
+  reserve_level=r       K1 (soc-reserve-50): 래칫 대상 달의 계량 시간에 SoC ≤ r이면 차익 방전(행동 3·4)을 막고,
+                        r 위에서도 3·4는 r까지만 방전한다. 피크 방어(행동 5)는 SoC 하한까지 쓸 수 있다.
+  reserve_rated=True    K2 (peak-lookahead-soc-reserve): 래칫 대상 달에 정격 출력 1시간 방전량을 예비로 남긴다.
+                        계량 시간에 현재 예측이 청구 기준 피크를 넘으면 예비를 푼다.
+  lookahead_forecasts   K3: 현재 포함 4시간 τ 예측 중 당월 계량 시간의 최대 초과량과 방전 부족량을 상태에 더한다 (50→52).
+  blocked               진단 D5용: 이 시각들은 요청을 0으로 바꾼다 (하위 클래스의 강제 방전도 포함).
+"""
 from collections import defaultdict
 from itertools import accumulate
 import math
@@ -6,15 +15,18 @@ import math
 import numpy as np
 
 from .economics import degradation_krw_per_dc_kwh
-from .battery import dispatch
-from .tariff_engine import month_index, price_parts, ratchet_history, tariff
+from .battery import dispatch, energy_after_self_discharge
+from .tariff_engine import RATCHET_MONTHS, month_index, price_parts, ratchet_history, tariff
+
+PEAK_LOOKAHEAD_HOURS = 4
 
 
 class AnnualESSEnv:
     obs_dim = 50
     n_actions = 6
 
-    def __init__(self, months, cfg, train_max, forecasts, opening_history=None, ess_opening_history=None):
+    def __init__(self, months, cfg, train_max, forecasts, opening_history=None, ess_opening_history=None, *,
+                 lookahead_forecasts=None, reserve_level=None, reserve_rated=False):
         self.rows = tuple(row for month in sorted(months) for row in months[month])
         self.month_ends = tuple(accumulate(len(months[month]) for month in sorted(months)))
         if not self.rows or len(forecasts) != len(self.rows):
@@ -31,10 +43,60 @@ class AnnualESSEnv:
         self.floor = self.scale * cfg["contract_multiplier"] * cfg["demand_floor_fraction"]
         self.price_scale = max(max(rates) for rates in cfg["rates"].values()) + cfg["surcharge_per_kwh"]
         self.tariffs = tuple(tariff(date, cfg) for date, _ in self.rows)
+        if reserve_level is not None and reserve_rated:
+            raise ValueError("Choose one reserve rule")
+        if reserve_level is not None and not cfg["soc_min"] < reserve_level < cfg["soc_max"]:
+            raise ValueError("reserve_level must lie between soc_min and soc_max")
+        self.reserve_level, self.reserve_rated = reserve_level, bool(reserve_rated)
+        # K2: 정격 출력으로 한 시간 방전할 배터리 에너지. 사용 가능 용량을 넘으면 그 용량까지만.
+        self.reserve_kwh = min(self.power / self.eta, (cfg["soc_max"] - cfg["soc_min"]) * self.capacity)
+        self.peak_forecasts = None
+        if lookahead_forecasts is not None:
+            self.peak_forecasts = self._metered_lookahead(lookahead_forecasts)
+            self.obs_dim = type(self).obs_dim + 2
+        self.blocked = frozenset()
         self.first_month = month_index(self.rows[0][0])
         # 이력을 '직전 해'로 옮길 때 달력 월(래칫 대상 월)이 맞도록 12개월 단위로 민다.
         self.shift_months = 12 * math.ceil(len(self.month_ends) / 12)
         self.set_opening(opening_history, ess_opening_history)
+
+    def _metered_lookahead(self, future_forecasts):
+        """[현재, +1, +2, +3시간] 예측에서 같은 달의 계량 시간만 남긴다 (그 밖은 0)."""
+        future = np.asarray(future_forecasts, dtype=float)
+        if (future.shape != (len(self.rows), PEAK_LOOKAHEAD_HOURS - 1)
+                or not np.all(np.isfinite(future)) or np.any(future < 0)):
+            raise ValueError("Lookahead needs three nonnegative, finite future predictions per hour")
+        forecasts = np.column_stack((self.forecasts, future))
+        measured = np.array([band > 0 for _, band, _ in self.tariffs], dtype=float)
+        for start, end in zip((0, *self.month_ends), self.month_ends):
+            for i in range(start, end):
+                count = min(PEAK_LOOKAHEAD_HOURS, end - i)
+                forecasts[i, :count] *= measured[i:i + count]
+                forecasts[i, count:] = 0.0
+        return forecasts
+
+    def reserved_soc_floor(self):
+        """설정 기록용: 예비량 규칙이 차익 방전에 거는 SoC 하한 (없으면 None)."""
+        if self.reserve_level is not None:
+            return self.reserve_level
+        if self.reserve_rated:
+            return self.cfg["soc_min"] + self.reserve_kwh / self.capacity
+        return None
+
+    def _ratchet_month(self):
+        return self.rows[self.i][0].month in RATCHET_MONTHS
+
+    def _peak_risk(self):
+        """K2: 현재 시간 예측과 행동 전 청구 기준 피크로만 예비를 푼다."""
+        return self.tariffs[self.i][1] > 0 and self.forecasts[self.i] > self.peak
+
+    def _level_reserve_active(self):
+        return self.reserve_level is not None and self._ratchet_month() and self.tariffs[self.i][1] > 0
+
+    def _rated_reserve_kwh(self):
+        if self.reserve_rated and self._ratchet_month() and not self._peak_risk():
+            return self.reserve_kwh
+        return 0.0
 
     def _window(self, history):
         return {m: p for m, p in (history or {}).items() if self.first_month - 11 <= m < self.first_month}
@@ -83,6 +145,12 @@ class AnnualESSEnv:
             mask[:2] = False
         if soc <= self.cfg["soc_min"] + 1e-9:
             mask[3:] = False
+        elif self._level_reserve_active() and soc <= self.reserve_level + 1e-9:
+            mask[3:5] = False
+        if self._rated_reserve_kwh() > 0:
+            available = energy_after_self_discharge(self.energy, self.capacity, self.cfg)
+            if available - self.cfg["soc_min"] * self.capacity <= self.reserve_kwh + 1e-9:
+                mask[3:] = False
         return mask
 
     def observation(self):
@@ -106,7 +174,31 @@ class AnnualESSEnv:
                   self.base_peak / self.scale, self.base_raw_peak / self.scale]
         state += [peak / self.scale for peak in (*self.ess_carry, *self.base_carry)]
         state += [math.sin(month_angle), math.cos(month_angle)]
+        if self.peak_forecasts is not None:
+            excess = np.maximum(0.0, self.peak_forecasts[self.i] - self.peak)
+            available = max(0.0, self.energy - self.cfg["soc_min"] * self.capacity) * self.eta
+            # 한 시간 간격이므로 초과 kW의 합이 필요한 방전량(kWh)이다.
+            shortage = max(0.0, excess.sum() - available)
+            state += [excess.max() / self.power, shortage / self.capacity]
         return np.asarray(state, dtype=np.float32)
+
+    def _request(self, action, forecast, target):
+        """행동 → 계통 기준 요청 kW (+충전, −방전). 하위 클래스가 바꿀 수 있다."""
+        requests = (self.power, self.power / 2, 0, -self.power / 2, -self.power,
+                    -min(self.power, max(0, forecast - target)))
+        return requests[action]
+
+    def _discharge_floor(self, action):
+        """예비량 규칙이 이번 방전에 거는 저장 에너지 하한 (kWh). 없으면 None."""
+        if self._level_reserve_active() and action in (3, 4):
+            return self.reserve_level * self.capacity
+        reserve = self._rated_reserve_kwh()
+        if reserve > 0:
+            return self.cfg["soc_min"] * self.capacity + reserve
+        return None
+
+    def _extra_info(self):
+        return {}
 
     def step(self, action, *, peak_target_kw=None):
         if self.i >= len(self.rows):
@@ -118,13 +210,18 @@ class AnnualESSEnv:
         price, band, _ = self.tariffs[self.i]
         forecast = self.forecasts[self.i]
         target = self.peak if peak_target_kw is None else peak_target_kw
-        requests = (self.power, self.power / 2, 0, -self.power / 2, -self.power,
-                    -min(self.power, max(0, forecast - target)))
-        request = requests[action]
+        request = self._request(action, forecast, target)
+        if self.blocked and date in self.blocked:
+            request = 0.0
+        floor = self._discharge_floor(action)
+        extra = self._extra_info()
+        if self.reserve_level is not None or self.reserve_rated:
+            extra["discharge_floor_soc"] = None if floor is None else floor / self.capacity
         # 실측 부하는 행동 요청을 결정한 다음 물리 한도와 요금에만 사용한다.
         load = self.rows[self.i][1]
         before = self.energy / self.capacity
-        charge, discharge, self.energy = dispatch(request, load, self.energy, self.power, self.capacity, self.eta, cfg)
+        charge, discharge, self.energy = dispatch(request, load, self.energy, self.power, self.capacity, self.eta, cfg,
+                                                  discharge_floor=floor)
         grid = load + charge - discharge
         base_previous, previous = self.base_peak, self.peak
         if band > 0:
@@ -155,7 +252,7 @@ class AnnualESSEnv:
                     base_billing_peak_kw=self.base_peak, billing_peak_kw=self.peak,
                     base_energy_won=price * load, energy_won=price * grid, base_demand_won=base_demand,
                     demand_won=demand, degradation_won=degradation, settlement_won=settlement,
-                    clipped_kw=clipped, reward_won=reward)
+                    clipped_kw=clipped, reward_won=reward, **extra)
         self.history.append(info)
         if done or month_index(self.rows[self.i][0]) != month_index(date):
             self.ess_history[month_index(date)] = self.ess_raw_peak

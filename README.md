@@ -121,6 +121,28 @@ python -m venv .venv
 - 2014 결과를 본 뒤에는 설정, 칸, 판정 기준을 바꾸지 않습니다.
 - `--power-percent 5`는 3차 최종 칸(5% × 1·2·4시간)을 쓸 때입니다. 2차 계획대로 3·5·7% × 4시간이면 `--duration-hours 4`를 씁니다.
 
+### 2-1. 후보 실험 옵션 (2026-12-03, 브랜치 `final-candidates`)
+
+팀원 브랜치 3개와 MSE 시험을 옵션으로 옮겼습니다. 계획과 판정은 `docs/03_3차_최종발표/최종_실험_계획.md`(프로젝트 폴더)에 있습니다.
+- 옵션은 모두 기본 꺼짐이고, **끄면 B0-y1과 바이트 단위로 같습니다**(3절 표).
+- 옵션은 RL에만 적용합니다. TOU·이동 분위수 규칙은 기본 환경에서 평가합니다.
+
+| ID | 옵션 | 내용 | 출처 |
+|---|---|---|---|
+| K1 | `--soc-reserve-level 0.5` | 래칫 달 계량 시간에 SoC ≤ 50%이면 차익 방전(행동 3·4) 금지, 3·4는 50%까지만 방전. 피크 방어(행동 5)는 10%까지 | `soc-reserve-50` |
+| K2 | `--soc-reserve-rated` | 래칫 달에 정격 1시간 방전량을 예비로 남김(SoC 하한 1h 0.9·2h 0.65·4h 0.37), 예측 > 청구 기준 피크인 계량 시간에 해제 | `experiment/peak-lookahead-soc-reserve` |
+| K3 | `--peak-lookahead` | 4시간 τ 예측의 당월 계량 시간 최대 초과량·방전 부족량을 상태에 추가 (50→52) | 같은 브랜치 |
+| K4 | `--lp-mpc` | 그날 남은 시간 LP-MPC가 피크 방어·예비량, RL은 차익 행동 5개 | `lp-mpc-hybrid` |
+| K5 | `--loss mse` | DQN 손실 Huber → MSE | `pilot_mse_h3` |
+
+```powershell
+.venv\Scripts\python run.py --stage develop --factory A --seed 0 --power-percent 5 --soc-reserve-level 0.5 --output outputs\1204_compare\K1\develop_A_s0
+```
+
+- K1과 K2는 함께 켤 수 없고, K4는 예비량 옵션과 함께 켤 수 없습니다.
+- `settings.json`에 `candidate`(켠 옵션), `reserved_soc_floor`, `observation_size`, `action_count`가 기록됩니다.
+- 시간별 기록에는 K1·K2의 `discharge_floor_soc`, K4의 `lp_intervened` 열이 추가됩니다.
+
 ## 3. 재현 확인
 
 코드나 PC가 바뀌면 먼저 한 칸을 다시 돌려 `outputs/1122`와 비교합니다. 이전 B0와 같은 학습 조건이 되도록 `--training-opening carry`를 붙입니다.
@@ -148,6 +170,7 @@ python -m venv .venv
 |---|---|---|
 | 단위 테스트 | `unittest discover` | 46개 통과 (year1 학습, 경제성 기준 테스트 추가) |
 | 이전 B0 재현 | A 시드 0 5%·1시간, `--training-opening carry` | `last_model.pt`가 `outputs/1122`와 **바이트 단위로 같음** |
+| 후보 옵션 끔 (`final-candidates`) | C 시드 0 5%·1시간, 기본 옵션 | `last_model.pt`가 `outputs/1203_b0_y1`과 바이트 단위로 같아야 함 |
 | 기준선 이전 값 | C 5%·1시간 `reference_lines.py` | `*_mixed`, `*_steady` 열이 `outputs/1122/reference_lines.csv`와 같음 |
 
 최종 단계(`--stage final`)는 2014 결과를 보지 않기 위해 실제 데이터로 돌리지 않았습니다. 합성 데이터 테스트(`tests/test_run.py`)로 경로만 확인합니다.
