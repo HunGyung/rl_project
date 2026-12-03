@@ -8,12 +8,23 @@
   "soc_min": 0.1,
   "soc_max": 0.9,
   "initial_soc": 0.5,
+  "soc_reserve_enabled": true,
+  "soc_reserve": 0.5,
+  "soc_reserve_months": [
+    1,
+    2,
+    7,
+    8,
+    9,
+    12
+  ],
+  "soc_reserve_measured_only": true,
   "self_discharge_per_day": 0.0002,
   "contract_multiplier": 1.1,
   "demand_floor_fraction": 0.3,
   "demand_rate": 8320.0,
-  "cycle_life": 5250,
-  "calendar_life_years": 16,
+  "degradation_per_kwh": 133.0,
+  "clip_penalty_per_kwh": 1.0,
   "reward_scale": 10000.0,
   "gamma": 1,
   "learning_rate": 0.0003,
@@ -76,24 +87,7 @@
     "2013-09-20",
     "2013-10-03",
     "2013-10-09",
-    "2013-12-25",
-    "2014-01-01",
-    "2014-01-30",
-    "2014-01-31",
-    "2014-02-01",
-    "2014-03-01",
-    "2014-05-05",
-    "2014-05-06",
-    "2014-06-04",
-    "2014-06-06",
-    "2014-08-15",
-    "2014-09-07",
-    "2014-09-08",
-    "2014-09-09",
-    "2014-09-10",
-    "2014-10-03",
-    "2014-10-09",
-    "2014-12-25"
+    "2013-12-25"
   ],
   "tariff_version": "user_spec_2021_v1",
   "peak_hours": {
@@ -130,7 +124,6 @@
   ],
   "holiday_calendar_years": [
     2012,
-    2013,
-    2014
+    2013
   ]
 }
