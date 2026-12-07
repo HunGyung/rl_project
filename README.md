@@ -4,10 +4,8 @@
 
 공장 A·B·C의 2012~2014년 시간별 부하에 한전 산업용(을) 요금과 래칫 기본요금을 구현하고, 최대부하 5% 출력의 ESS(명목 1·2·4시간)를 Dueling Double DQN으로 운영했습니다. 2012년 학습 → 2013년 검증 → 가설과 판정 기준을 사전 등록한 뒤 2014년 한 번 평가로 나눴습니다.
 
-- **결과 요약:** [docs/03_3차_최종발표/2014_결과.md](docs/03_3차_최종발표/2014_결과.md)
 - **사전 등록:** [PREREGISTRATION_2014.md](PREREGISTRATION_2014.md) (태그 `final-eval`, 커밋 `d5d30c4`)
-- **가정 · 숫자의 근거:** [docs/04_근거/가정_선택_근거.md](docs/04_근거/가정_선택_근거.md), 문서 목록은 [docs/README.md](docs/README.md)
-- **방법 요약:** [docs/method.md](docs/method.md), 수정 기록은 [docs/changes/](docs/changes/)
+- **가정 · 숫자의 근거:** [docs/04_근거/](docs/04_근거/) (가정 선택, 요금 · 비용 계산, 크기 격자, 예측기 선택)
 
 | 2014 설치 첫해, 5% × 1·2·4시간 9칸 합 | ESS 없을 때 대비 순절감 |
 |---|---:|
@@ -46,7 +44,9 @@ rl_project/
 │  ├─ hypotheses.py       H1~H4 판정표
 │  └─ 판정_세부_사전.md    판정의 칸별/합계 읽는 법 (2014 결과 전에 기록)
 ├─ tests/                 단위 테스트 82개
-├─ docs/                  재현과 근거 문서 (docs/README.md)
+├─ docs/
+│  ├─ 03_3차_최종발표/figures/make_figures.py   보고서 그림 생성
+│  └─ 04_근거/            가정 · 요금 · 격자 · 예측기 선택 근거
 ├─ data/                  부하 CSV 3개를 직접 넣는 곳 (저장소에 없음, 2절)
 └─ outputs/               실행 결과 (저장소에 없음, 실행하면 생김)
 ```
@@ -92,16 +92,13 @@ bash final_eval/run_final.sh
 .venv\Scripts\python final_eval\hypotheses.py --reference outputs\final\reference_lines.csv --runs outputs\final\B0-y1 --output outputs\final\hypotheses_final.csv
 ```
 
-### 3-3. 보고서 그림 · 사후 진단
+### 3-3. 보고서 그림
 
 ```powershell
 python docs\03_3차_최종발표\figures\make_figures.py          # 전체, 또는 번호만: ... make_figures.py 1 3 9s
-.venv\Scripts\python docs\03_3차_최종발표\사후진단\value_probe_maxq.py . p05_h2
 ```
 
 - 그림은 `outputs/`의 결과 파일만 읽고 새 계산은 하지 않습니다. matplotlib 3.11 · pandas 3.0이 있는 파이썬으로 실행하며, 글꼴은 맑은 고딕입니다. 그림은 스크립트 폴더에 생깁니다(저장소에는 넣지 않음).
-- 사후 진단은 학습된 V(s) · max Q를 연중 시점별로 보고 실제 남은 보상과 비교합니다(읽기 전용, 2014 결과를 본 뒤 한 분석). 저장된 출력은 `docs/03_3차_최종발표/사후진단/value_probe_maxq_h2.txt`.
-
 ### 3-4. 2026-12-07 재현 점검
 
 - `final_eval/hypotheses.py`를 저장소 위치에서 다시 돌린 `hypotheses_final.csv`가 2014 실행 때 저장본과 바이트 단위로 같음.
@@ -141,7 +138,7 @@ python docs\03_3차_최종발표\figures\make_figures.py          # 전체, 또�
 .venv\Scripts\python judge_candidates.py judge --metrics outputs\develop\metrics_B0-y1.csv outputs\develop\metrics_K1.csv --rules outputs\develop\rules.csv --output-dir outputs\develop
 ```
 
-통과 기준은 [docs/03_3차_최종발표/최종_실험_계획.md](docs/03_3차_최종발표/최종_실험_계획.md) 5절입니다. K1과 K2는 함께 켤 수 없고, K4는 예비량 옵션과 함께 켤 수 없습니다.
+통과 기준(결과 전에 고정)은 `judge_candidates.py judge`에 들어 있습니다. K1과 K2는 함께 켤 수 없고, K4는 예비량 옵션과 함께 켤 수 없습니다.
 
 ## 5. 도구 정리
 
