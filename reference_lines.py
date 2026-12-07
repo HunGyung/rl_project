@@ -2,8 +2,10 @@
 
   python reference_lines.py --stage develop --runs outputs\\1122 --output outputs\\1122\\reference_lines.csv
 
-공장 × 크기 칸마다 한 줄을 만든다. 금액은 연간 운영 순절감(원, 설치비 제외)이고,
-경제성은 add_economics.py와 같은 식(1년차 year1, 2~15년차 steady 요금 절감)이다.
+공장 × 크기 칸마다 한 줄을 만든다. 금액은 연간 운영 순절감(원, 설치비 제외)이다.
+2026-12-03부터 주 값은 설치 첫해(year1) 기준이다. 경제성은 add_economics.py와 같은 식이다.
+  *_breakeven, pass_line, peak_share_of_upper, margin_share_of_arbitrage : year1 기준 (15년 모두 year1 절감)
+  *_breakeven_mixed, pass_line_mixed, *_steady : 참고 (1년차 year1 + 2~15년차 steady, steady 순절감 비율)
 
   margin_*          마진 규칙. 요금 차이가 경부하 충전비와 열화비보다 클 때만 충·방전한다 (ess/rules.py margin_flags).
                     부하 예측을 쓰지 않는다.
@@ -15,6 +17,7 @@
                     1보다 크면 완전정보로 운영해도 본전이 안 된다.
   rl_*              --runs 폴더의 RL 마지막 모델 본전 설치비율(시드별). add_economics.py를 먼저 실행해야 한다.
   rl_attainment_median       RL 시드 중앙값을 같은 축(마진 규칙 0, 완전정보 상한 1)에 놓은 값
+  *_year1_bill_saving_won, *_year1_discharge_kwh, power_kw, capacity_kwh  비용 민감도(sensitivity.py) 입력 (12-04)
 
 develop은 2013, final은 2014를 계산한다. final은 2014 평가를 마친 뒤에만 실행한다.
 """
@@ -47,12 +50,11 @@ def pass_line(margin_breakeven, upper_breakeven):
     return position(1.0, margin_breakeven, upper_breakeven)
 
 
-def economics_of(power_kw, capacity_kwh, steady, year1, cfg):
-    """add_economics.py · upper_bound.py와 같은 입력: 요금 절감(열화비 전)과 steady 방전량(DC)."""
-    dc = steady["discharge_kwh"] / math.sqrt(cfg["round_trip_efficiency"])
-    return eco.economics(eco.size_from_run(power_kw, capacity_kwh), steady["bill_saving_won"], dc,
-                         first_year_bill_saving_krw=year1["bill_saving_won"],
-                         cycle_life=cfg["cycle_life"], calendar_life=cfg["calendar_life_years"])
+def economics_of(power_kw, capacity_kwh, steady, year1, cfg, basis="year1"):
+    """add_economics.py · upper_bound.py와 같은 입력: 요금 절감(열화비 전)과 방전량. basis는 ess.economics 참고."""
+    return eco.economics_by_basis(eco.size_from_run(power_kw, capacity_kwh), year1, steady,
+                                  cfg["round_trip_efficiency"], basis,
+                                  cycle_life=cfg["cycle_life"], calendar_life=cfg["calendar_life_years"])
 
 
 def prepare(stage, factory, data_dir, cfg):
@@ -101,9 +103,11 @@ def solve_case(job):
     env = evaluator.target_env
     arbitrage = {s: solve_upper_bound(target, prior, dict(case, demand_rate=0.0), maximum, s) for s in SCENARIOS}
     upper = {s: solve_upper_bound(target, prior, case, maximum, s) for s in SCENARIOS}
-    e_margin = economics_of(env.power, env.capacity, margin["steady"], margin["year1"], case)
-    e_arbitrage = economics_of(env.power, env.capacity, arbitrage["steady"], arbitrage["year1"], case)
-    e_upper = economics_of(env.power, env.capacity, upper["steady"], upper["year1"], case)
+    econ = {basis: {name: economics_of(env.power, env.capacity, result["steady"], result["year1"], case, basis)
+                    for name, result in (("margin", margin), ("arbitrage", arbitrage), ("upper", upper))}
+            for basis in eco.ECONOMICS_BASES}
+    e_margin, e_arbitrage, e_upper = (econ["year1"][name] for name in ("margin", "arbitrage", "upper"))
+    m_margin, m_arbitrage, m_upper = (econ["mixed"][name] for name in ("margin", "arbitrage", "upper"))
     condition = f"p{power:02d}_h{hours}"
     rl = rl_breakevens(runs_dir, stage, factory, case["cycle_life"]).get(condition, [])
     rl_median = median(rl) if rl else None
@@ -111,25 +115,46 @@ def solve_case(job):
     line = pass_line(e_margin["breakeven_ratio"], e_upper["breakeven_ratio"])
     attainment = position(rl_median, e_margin["breakeven_ratio"], e_upper["breakeven_ratio"]) if rl else None
     rounded = lambda x, digits=4: "" if x is None else round(x, digits)
+    net = lambda result, scenario: result[scenario]["net_saving_won"]
+    peak_share = lambda s: ratio(net(upper, s) - net(arbitrage, s), net(upper, s))
+    margin_share = lambda s: ratio(net(margin, s), net(arbitrage, s))
     return dict(
         stage=stage, evaluate_year=STAGES[stage]["evaluate_year"], cycle_life=case["cycle_life"], factory=factory,
         condition=condition, power_percent=power, duration_hours=hours,
         margin_year1_net_won=round(margin["year1"]["net_saving_won"]),
         margin_steady_net_won=round(margin["steady"]["net_saving_won"]),
+        margin_year1_energy_saving_won=round(margin["year1"]["energy_saving_won"]),
+        margin_year1_demand_saving_won=round(margin["year1"]["demand_saving_won"]),
+        margin_year1_degradation_won=round(margin["year1"]["degradation_won"]),
         margin_energy_saving_won=round(margin["steady"]["energy_saving_won"]),
         margin_demand_saving_won=round(margin["steady"]["demand_saving_won"]),
         margin_degradation_won=round(margin["steady"]["degradation_won"]),
         margin_breakeven=round(e_margin["breakeven_ratio"], 4), margin_npv_won=round(e_margin["npv_krw"]),
+        arbitrage_upper_year1_net_won=round(arbitrage["year1"]["net_saving_won"]),
         arbitrage_upper_steady_net_won=round(arbitrage["steady"]["net_saving_won"]),
         arbitrage_upper_breakeven=round(e_arbitrage["breakeven_ratio"], 4),
+        upper_year1_net_won=round(upper["year1"]["net_saving_won"]),
+        upper_year1_demand_saving_won=round(upper["year1"]["demand_saving_won"]),
         upper_steady_net_won=round(upper["steady"]["net_saving_won"]),
         upper_demand_saving_won=round(upper["steady"]["demand_saving_won"]),
         upper_breakeven=round(e_upper["breakeven_ratio"], 4), upper_npv_won=round(e_upper["npv_krw"]),
-        peak_share_of_upper=rounded(ratio(upper["steady"]["net_saving_won"] - arbitrage["steady"]["net_saving_won"],
-                                          upper["steady"]["net_saving_won"])),
-        margin_share_of_arbitrage=rounded(ratio(margin["steady"]["net_saving_won"],
-                                                arbitrage["steady"]["net_saving_won"])),
+        peak_share_of_upper=rounded(peak_share("year1")),
+        margin_share_of_arbitrage=rounded(margin_share("year1")),
         pass_line=rounded(line),
+        margin_breakeven_mixed=round(m_margin["breakeven_ratio"], 4),
+        arbitrage_upper_breakeven_mixed=round(m_arbitrage["breakeven_ratio"], 4),
+        upper_breakeven_mixed=round(m_upper["breakeven_ratio"], 4),
+        pass_line_mixed=rounded(pass_line(m_margin["breakeven_ratio"], m_upper["breakeven_ratio"])),
+        peak_share_of_upper_steady=rounded(peak_share("steady")),
+        margin_share_of_arbitrage_steady=rounded(margin_share("steady")),
+        # 비용 민감도(sensitivity.py) 입력: year1 요금 절감(열화비 전)과 방전량 (2026-12-04 추가)
+        margin_year1_bill_saving_won=round(margin["year1"]["bill_saving_won"]),
+        margin_year1_discharge_kwh=round(margin["year1"]["discharge_kwh"], 1),
+        arbitrage_upper_year1_bill_saving_won=round(arbitrage["year1"]["bill_saving_won"]),
+        arbitrage_upper_year1_discharge_kwh=round(arbitrage["year1"]["discharge_kwh"], 1),
+        upper_year1_bill_saving_won=round(upper["year1"]["bill_saving_won"]),
+        upper_year1_discharge_kwh=round(upper["year1"]["discharge_kwh"], 1),
+        power_kw=round(env.power, 6), capacity_kwh=round(env.capacity, 6),
         rl_seeds=len(rl), rl_breakeven_median=rounded(rl_median),
         rl_breakeven_min=rounded(min(rl) if rl else None), rl_breakeven_max=rounded(max(rl) if rl else None),
         rl_attainment_median=rounded(attainment))
@@ -160,9 +185,11 @@ def main():
     for factory in args.factory:
         subset = [r for r in rows if r["factory"] == factory]
         total = lambda key: sum(r[key] for r in subset) / 1e4
-        print(f"{factory} steady net, sum of {len(subset)} cells (10k KRW): margin {total('margin_steady_net_won'):,.0f}"
-              f" | arbitrage upper {total('arbitrage_upper_steady_net_won'):,.0f}"
-              f" | upper {total('upper_steady_net_won'):,.0f}")
+        for scenario in ("year1", "steady"):
+            print(f"{factory} {scenario} net, sum of {len(subset)} cells (10k KRW): "
+                  f"margin {total(f'margin_{scenario}_net_won'):,.0f}"
+                  f" | arbitrage upper {total(f'arbitrage_upper_{scenario}_net_won'):,.0f}"
+                  f" | upper {total(f'upper_{scenario}_net_won'):,.0f}")
 
 
 if __name__ == "__main__":

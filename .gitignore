@@ -1,5 +1,28 @@
+# 실행 환경
 .venv/
 __pycache__/
+.DS_Store
+.claude/
+
+# 결과와 데이터 (재현 명령으로 다시 만든다. 데이터는 README 2절)
 outputs/
 data/*.csv
-.DS_Store
+
+# docs/에는 그림 생성 코드와 설정 근거 문서만 올린다 (나머지 팀 문서 · 발표 · 수업 자료 · 그림 이미지는 제외)
+/docs/**
+!/docs/**/
+!/docs/03_3차_최종발표/figures/make_figures.py
+!/docs/04_근거/가정_선택_근거.md
+!/docs/04_근거/격자_결정_근거.md
+!/docs/04_근거/예측기_선택.md
+!/docs/04_근거/요금_비용_계산_기준.md
+
+# 저장소 어디에도 두지 않는 파일
+*.pptx
+*.ppt
+*.pdf
+*.docx
+*.hwp
+*.mp4
+**/_backup*/
+**/타팀*/

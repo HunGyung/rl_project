@@ -100,9 +100,20 @@ class EconomicsTests(unittest.TestCase):
                 w.writerow(dict(scenario="year1", policy="rl", bill_saving_won=1e7, net_saving_won=0.9e7, discharge_kwh=5000))
                 w.writerow(dict(scenario="steady", policy="rl", bill_saving_won=2e7, net_saving_won=1.9e7, discharge_kwh=6000))
             rows = case_rows(case)
-            expected = eco.economics(eco.Size(378.0, 756.0), 2e7, 6000 / math.sqrt(0.83), first_year_bill_saving_krw=1e7)
+            # 주 값: 15년 모두 year1 절감 · 방전량 (2026-12-03~)
+            expected = eco.economics(eco.Size(378.0, 756.0), 1e7, 5000 / math.sqrt(0.83), first_year_bill_saving_krw=1e7)
             self.assertAlmostEqual(rows[0]["breakeven_ratio"], round(expected["breakeven_ratio"], 4))
+            # 참고: 1년차 year1, 2~15년차 steady
+            mixed = eco.economics(eco.Size(378.0, 756.0), 2e7, 6000 / math.sqrt(0.83), first_year_bill_saving_krw=1e7)
+            self.assertAlmostEqual(rows[0]["mixed_breakeven_ratio"], round(mixed["breakeven_ratio"], 4))
+            self.assertLess(rows[0]["breakeven_ratio"], rows[0]["mixed_breakeven_ratio"])
             self.assertEqual((rows[0]["year1_bill_saving_won"], rows[0]["bill_saving_won"]), (10_000_000, 20_000_000))
+            self.assertEqual(rows[0]["year1_net_saving_won"], 9_000_000)
+
+    def test_economics_by_basis_rejects_unknown_basis(self):
+        result = dict(bill_saving_won=1e6, discharge_kwh=100.0)
+        with self.assertRaises(ValueError):
+            eco.economics_by_basis(eco.Size(100.0, 200.0), result, result, 0.83, "steady")
 
     def test_case_rows_use_bill_saving_and_nominal_capacity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -138,6 +149,33 @@ class EconomicsTests(unittest.TestCase):
             rows = {r["policy"]: r for r in case_rows(case)}
             self.assertEqual(rows["rl"]["bill_saving_won"], 10_000_000)
             self.assertEqual(rows["rl_best"]["bill_saving_won"], 30_000_000)
+
+
+
+class SensitivityParameterTests(unittest.TestCase):
+    """비용 민감도 (2026-12-04): 장비 · 설치 · 교체 · 폐기 단가 배수와 잔존가치 제외. 고정 O&M은 그대로."""
+
+    def setUp(self):
+        self.size = eco.Size(378.0, 756.0)
+
+    def test_defaults_are_unchanged(self):
+        self.assertEqual(eco.economics(self.size, 1e7, 5000.0),
+                         eco.economics(self.size, 1e7, 5000.0, cost_multiplier=1.0, residual_value=True))
+
+    def test_cost_multiplier_scales_capex_replacement_and_residual_but_not_om(self):
+        base = eco.economics(self.size, 1e7, 5000.0)
+        more = eco.economics(self.size, 1e7, 5000.0, cost_multiplier=1.1)
+        self.assertAlmostEqual(more["capex_krw"], 1.1 * base["capex_krw"])
+        self.assertAlmostEqual(more["residual_value_krw"], 1.1 * base["residual_value_krw"])
+        self.assertEqual(more["annual_fixed_om_krw"], base["annual_fixed_om_krw"])
+        self.assertLess(more["breakeven_ratio"], base["breakeven_ratio"])
+
+    def test_without_residual_value(self):
+        base = eco.economics(self.size, 1e7, 5000.0)
+        none = eco.economics(self.size, 1e7, 5000.0, residual_value=False)
+        self.assertEqual(none["residual_value_krw"], 0.0)
+        self.assertGreater(base["residual_value_krw"], 0.0)
+        self.assertLess(none["breakeven_ratio"], base["breakeven_ratio"])
 
 
 if __name__ == "__main__":

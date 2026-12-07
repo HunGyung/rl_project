@@ -6,12 +6,16 @@
 정책별로 ess.economics.economics()를 계산하고 <run 폴더>/grid_economics.csv로 저장한다.
   develop 실행 → validation_annual.csv (2013),  final 실행 → test_annual.csv (2014)
   정책 rl = 보고 기준인 마지막 모델. develop의 최고 체크포인트는 rl_best(참고)로 따로 적는다.
-  1년차 = year1 요금 절감, 2~15년차 = steady 요금 절감 (scenario 열이 없는 이전 결과는 한 값을 모든 해에 쓴다)
+  주 값(breakeven_ratio, npv_won, simple_payback_yr, equivalent_cycles): 15년 모두 year1 요금 절감 · 방전량
+    (2026-12-03부터. 보수적 하한. ess.economics.economics_by_basis(basis="year1"))
+  참고 값(mixed_*): 1년차 year1, 2~15년차 steady 요금 절감 (2026-12-02까지의 주 값. 반복 가정이라 낙관적)
+  scenario 열이 없는 이전 결과는 한 값을 두 상황 모두에 쓴다.
 
 입력 규칙 (ess/economics.py 맨 위 가정 참고)
   - 크기: capacity_kwh = 명목 용량 (kW × 지속시간). 실사용은 그 × 0.8
   - 절감액: bill_saving_won (래칫 기준 요금 절감). net_saving_won은 열화비를 이미 뺀 값이라 쓰면 이중 계산
-  - 방전량: steady의 discharge_kwh(계통으로 나간 AC) ÷ √왕복효율 = 배터리에서 나간 DC (사이클 수 계산용)
+  - 방전량: discharge_kwh(계통으로 나간 AC) ÷ √왕복효율 = 배터리에서 나간 DC (사이클 수 계산용).
+    주 값은 year1, mixed는 steady 방전량
 유망 칸 선택: 칸 사이 비교는 breakeven_ratio(본전 설치비율)로 한다. 칸 안 체크포인트는 순절감 그대로.
 """
 from __future__ import annotations
@@ -70,19 +74,25 @@ def case_rows(case_dir: Path) -> list[dict]:
         steady = by_policy[policy].get("steady") or by_policy[policy]["year1"]
         year1 = by_policy[policy].get("year1", steady)
         bill, bill1 = float(steady["bill_saving_won"]), float(year1["bill_saving_won"])
-        dc = float(steady["discharge_kwh"]) / math.sqrt(rte)
-        e = eco.economics(size, bill, dc, first_year_bill_saving_krw=bill1,
-                          cycle_life=cycle_life, calendar_life=calendar_life)
+        dc1 = float(year1["discharge_kwh"]) / math.sqrt(rte)
+        lives = dict(cycle_life=cycle_life, calendar_life=calendar_life)
+        e = eco.economics_by_basis(size, year1, steady, rte, "year1", **lives)
+        mixed = eco.economics_by_basis(size, year1, steady, rte, "mixed", **lives)
+        payback = lambda result: (round(result["simple_payback_yr"], 1)
+                                  if math.isfinite(result["simple_payback_yr"]) else "")
         rows.append(dict(
             condition=case_dir.name, policy=policy,
             power_kw=round(size.power_kw, 1), nominal_kwh=round(size.nominal_kwh, 1),
             usable_kwh=round(size.usable_kwh, 1),
             capex_won=round(e["capex_krw"]), annual_om_won=round(e["annual_fixed_om_krw"]),
             year1_bill_saving_won=round(bill1), bill_saving_won=round(bill),
+            year1_net_saving_won=round(float(year1["net_saving_won"])),
             net_saving_won=round(float(steady["net_saving_won"])),
-            cycle_life=cycle_life, equivalent_cycles=round(dc / (size.nominal_kwh * eco.DOD), 1),
+            cycle_life=cycle_life, equivalent_cycles=round(dc1 / (size.nominal_kwh * eco.DOD), 1),
+            economics_basis="year1",
             breakeven_ratio=round(e["breakeven_ratio"], 4), npv_won=round(e["npv_krw"]),
-            simple_payback_yr=round(e["simple_payback_yr"], 1) if math.isfinite(e["simple_payback_yr"]) else "",
+            mixed_breakeven_ratio=round(mixed["breakeven_ratio"], 4), mixed_npv_won=round(mixed["npv_krw"]),
+            simple_payback_yr=payback(e),
             breakeven_capex_usd_per_kwh=round(e["breakeven_capex_usd_per_kwh"], 1),
             pnnl_capex_usd_per_kwh=round(e["pnnl_capex_usd_per_kwh"], 1),
             battery_life_yr=round(e["battery_life_yr"], 1),
